@@ -1,0 +1,18 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('voidDesktop', {
+  open: (service, space, bounds) => ipcRenderer.invoke('void:open', service, space, bounds),
+  bounds: (service, space, bounds) => ipcRenderer.invoke('void:bounds', service, space, bounds),
+  hide: (service, space) => ipcRenderer.invoke('void:hide', service, space),
+  reload: (service, space) => ipcRenderer.invoke('void:reload', service, space),
+  home: (service, space) => ipcRenderer.invoke('void:home', service, space),
+  external: service => ipcRenderer.invoke('void:external', service),
+  unload: (service, space) => ipcRenderer.invoke('void:unload', service, space),
+  unloadBackground: () => ipcRenderer.invoke('void:unload-background'),
+  metrics: () => ipcRenderer.invoke('void:metrics'),
+  onServiceState: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('void:service-state', listener);
+    return () => ipcRenderer.removeListener('void:service-state', listener);
+  }
+});
