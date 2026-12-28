@@ -5,6 +5,8 @@ const services = Object.freeze({
   Gmail: { url: 'https://mail.google.com/', hosts: ['mail.google.com', 'accounts.google.com'] },
   Discord: { url: 'https://discord.com/app', hosts: ['discord.com'] },
   WhatsApp: { url: 'https://web.whatsapp.com/', hosts: ['web.whatsapp.com'] },
+  VK: { url: 'https://vk.com/im', hosts: ['vk.com', 'vk.ru', 'id.vk.com', 'id.vk.ru'] },
+  'Яндекс Почта': { url: 'https://mail.yandex.ru/', hosts: ['mail.yandex.ru', 'mail.yandex.com', 'passport.yandex.ru', 'passport.yandex.com'] },
 });
 function isService(value) { return typeof value === 'string' && Object.hasOwn(services, value); }
 function validateSpace(value) {

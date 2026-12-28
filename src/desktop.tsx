@@ -1,10 +1,12 @@
 import {useEffect,useRef,useState} from 'react';
 import {Activity,ExternalLink,Globe,House,RefreshCw,Shield,Trash2,X} from 'lucide-react';
 
-export type ServiceName = 'Telegram'|'Gmail'|'Discord'|'WhatsApp';
+export type ServiceName = 'Telegram'|'Gmail'|'Discord'|'WhatsApp'|'VK'|'Яндекс Почта';
 type Bounds = {x:number;y:number;width:number;height:number};
-type ServiceState = {key:string;service:ServiceName;space:string;state:'Active'|'Background';url:string;loading:boolean;error:string|null};
-type Metrics = {processes:number;memoryMB:number;cpu:number;loaded:ServiceState[]};
+export type ServiceState = {key:string;service:ServiceName;space:string;state:'Active'|'Background';url:string;loading:boolean;error:string|null;unread:number|null};
+export type Notice = {id:string;service:ServiceName;space:string;count:number;at:number};
+export type Metrics = {processes:number;memoryMB:number;cpu:number;loaded:ServiceState[];notices:Notice[];trayAvailable:boolean};
+export type DesktopPreferences = {mode:'Eco'|'Balanced'|'Performance';autoUnload:boolean;notifications:boolean;closeToTray:boolean};
 interface DesktopAPI {
   open(service:ServiceName,space:string,bounds:Bounds):Promise<ServiceState>;
   bounds(service:ServiceName,space:string,bounds:Bounds):Promise<void>;
@@ -14,6 +16,8 @@ interface DesktopAPI {
   external(service:ServiceName):Promise<void>;
   unload(service:ServiceName,space:string):Promise<boolean>;
   unloadBackground():Promise<number>;
+  preferences(value:DesktopPreferences):Promise<{trayAvailable:boolean}>;
+  minimizeToTray():Promise<boolean>;
   metrics():Promise<Metrics>;
   onServiceState(callback:(state:ServiceState)=>void):()=>void;
 }
@@ -38,7 +42,7 @@ export function LiveService({service,space,onClose,paused}:{service:ServiceName;
  const domain=(()=>{try{return new URL(state?.url||'').hostname}catch{return service}})();
  return <div className="live-service">
   <div className="live-toolbar"><div className="row"><Globe size={20}/><div><strong>{service}</strong><small>Изолированная сессия · {space}</small></div></div>
-  <div className="live-address"><Shield size={14}/><span>{domain}</span>{state?.loading&&<span className="live-loading">Загрузка…</span>}</div>
+  <div className="live-address"><Shield size={14}/><span>{domain}</span>{state?.loading&&<span className="live-loading">Загрузка…</span>}{!state?.loading&&<span title="Индикатор из заголовка страницы">{state?.unread??'—'}</span>}</div>
   <div className="row"><button className="icon-button" title="Главная страница сервиса" onClick={()=>desktop&&action(()=>desktop.home(service,space))}><House size={18}/></button><button className="icon-button" title="Обновить" onClick={()=>desktop&&action(()=>desktop.reload(service,space))}><RefreshCw size={18}/></button><button className="icon-button" title="Открыть в системном браузере" onClick={()=>desktop&&action(()=>desktop.external(service))}><ExternalLink size={18}/></button><button className="secondary" onClick={onClose}><X size={15}/> Закрыть</button></div></div>
   {(error||state?.error)&&<div className="live-error">{error||state?.error}. Попробуйте обновить или открыть в системном браузере.</div>}
   <div className="native-area" ref={ref}>{paused?'Веб-страница временно скрыта':'Загрузка веб-страницы…'}</div>
@@ -54,6 +58,6 @@ export function DesktopResources(){
  {error&&<p className="live-error">{error}</p>}
  <div className="stats"><div className="stat"><span>Память процессов</span><strong>{metrics?metrics.memoryMB+' МБ':'—'}</strong><small>Суммарный working set, не уникальная RAM</small></div><div className="stat"><span>CPU процессов</span><strong>{metrics?metrics.cpu+'%':'—'}</strong><small>По данным Electron</small></div><div className="stat"><span>Загруженные страницы</span><strong>{metrics?.loaded.length??'—'}</strong><small>{metrics?.processes??'—'} процессов</small></div></div>
  <div className="section-title"><h2>Загруженные сессии</h2><button className="secondary" disabled={busy||!metrics?.loaded.some(s=>s.state==='Background')} onClick={()=>desktop&&run(()=>desktop.unloadBackground())}><Trash2 size={15}/> Выгрузить фоновые</button></div>
- <div className="panel">{metrics?.loaded.map(s=><div className="resource-row" key={s.key}><div><strong>{s.service}</strong><small>{s.space} · {s.state}</small></div><button className="secondary" disabled={busy} onClick={()=>desktop&&run(()=>desktop.unload(s.service,s.space))}><Trash2 size={15}/> Выгрузить</button></div>)}{!metrics?.loaded.length&&<p className="empty">Откройте веб-сервис, чтобы увидеть его здесь.</p>}</div>
+ <div className="panel">{metrics?.loaded.map(s=><div className="resource-row" key={s.key}><div><strong>{s.service}</strong><small>{s.space} · {s.state} · Индикатор: {s.unread??'—'}</small></div><button className="secondary" disabled={busy} onClick={()=>desktop&&run(()=>desktop.unload(s.service,s.space))}><Trash2 size={15}/> Выгрузить</button></div>)}{!metrics?.loaded.length&&<p className="empty">Откройте веб-сервис, чтобы увидеть его здесь.</p>}</div>
  <p className="hint">Выгрузка завершает WebContents, но не удаляет постоянный профиль. Новые события из выгруженного сервиса не отслеживаются.</p></section>
 }

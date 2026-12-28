@@ -1,8 +1,9 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, Tray, Menu, Notification } = require('electron');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { services, isService, validateSpace, sessionKey, allowedURL, clampBounds } = require('./policy.cjs');
+const { contentURL, parseTitle, shouldUnload, increased } = require('./activity.cjs');
 const rendererPath = join(__dirname, '../dist/index.html');
 const rendererURL = pathToFileURL(rendererPath).href;
 let window = null;
@@ -10,6 +11,74 @@ let visibleKey = null;
 const views = new Map();
 const configuredSessions = new Set();
 const MAX_LOADED = 12;
+let tray = null, quitting = false, timer = null;
+let preferences = {mode:'Balanced', autoUnload:false, notifications:true, closeToTray:false};
+const notices = [];
+const notificationObjects = new Set();
+
+function showWindow() {
+  if (!window || window.isDestroyed()) createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+function createTray() {
+  // GTK tray creation requires a desktop display; skip in headless CI.
+  if (process.platform==='linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return;
+  try {
+    tray = new Tray(join(__dirname, 'tray.png'));
+    tray.setToolTip('Void Hub — Nebula');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      {label:'Открыть Void Hub', click:showWindow},
+      {label:'Выход', click:()=>app.quit()}
+    ]));
+    tray.on('click',showWindow);
+  } catch (error) { console.warn('Tray unavailable:', error.message); tray = null; }
+}
+function recordActivity(entry, count) {
+  const previous = entry.unread;
+  if (count === previous) return;
+  entry.unread = count;
+  if (increased(previous,count)) {
+    const notice = {id:Date.now()+'-'+entry.key+'-'+count, service:entry.service, space:entry.space, count, at:Date.now()};
+    notices.unshift(notice);
+    if (notices.length > 50) notices.pop();
+    // Never include message content, contact names or login information.
+    if (preferences.notifications && Date.now() - entry.lastNotified >= 30_000 && Notification.isSupported()) {
+      try {
+        const n = new Notification({title:'Void Hub · '+entry.service,body:'Обновился индикатор активности: '+count});
+        entry.lastNotified = Date.now();
+        notificationObjects.add(n);
+        n.on('click',showWindow);
+        n.on('close',()=>notificationObjects.delete(n));
+        n.on('failed',()=>notificationObjects.delete(n));
+        setTimeout(()=>notificationObjects.delete(n),60_000).unref();
+        n.show();
+      } catch (error) { console.warn('Notification unavailable:',error.message); }
+    }
+  }
+  publish(entry);
+}
+function refreshActivity(entry) {
+  const wc = entry.view.webContents;
+  if (wc.isDestroyed() || !views.has(entry.key)) return;
+  if (wc.isLoadingMainFrame() || entry.error || !contentURL(entry.service,wc.getURL())) {
+    recordActivity(entry,null);
+    return;
+  }
+  recordActivity(entry,parseTitle(entry.service,wc.getTitle()));
+}
+function housekeeping() {
+  const now = Date.now();
+  for (const entry of views.values()) {
+    const wc = entry.view.webContents;
+    if (wc.isDestroyed()) continue;
+    refreshActivity(entry);
+    if (shouldUnload({mode:preferences.mode,enabled:preferences.autoUnload,
+        active:entry.key===visibleKey,loading:wc.isLoading(),audible:wc.isCurrentlyAudible(),
+        lastUsed:entry.lastUsed,now})) unload(entry.key);
+  }
+}
 
 function requireShell(event) {
   if (!window || window.isDestroyed() || event.sender !== window.webContents ||
@@ -20,12 +89,13 @@ function handle(name, handler) {
 }
 function hide() {
   const view = views.get(visibleKey);
-  if (view && window && !window.isDestroyed()) window.contentView.removeChildView(view.view);
+  if (view && window && !window.isDestroyed()) { window.contentView.removeChildView(view.view); view.lastUsed = Date.now(); }
   visibleKey = null;
 }
+function originOf(url) { try{return new URL(url).origin;}catch{return '';} }
 function snapshot(entry) {
   const wc = entry.view.webContents;
-  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: wc.getURL(), error: entry.error || null};
+  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread};
 }
 function publish(entry) {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && views.has(entry.key))
@@ -50,10 +120,7 @@ function configureSession(key) {
 function getOrCreate(service, space) {
   const key = sessionKey(service, space);
   if (views.has(key)) return views.get(key);
-  if (views.size >= MAX_LOADED) {
-    const oldest = [...views.values()].filter(e => e.key !== visibleKey).sort((a,b) => a.lastUsed - b.lastUsed)[0];
-    if (oldest) unload(oldest.key); else throw new Error('Too many active services');
-  }
+  if (views.size >= MAX_LOADED) throw new Error('Лимит 12 сессий. Выгрузите фоновую страницу в Void Engine.');
   configureSession(key);
   const view = new WebContentsView({webPreferences: {
     partition: key, nodeIntegration: false, contextIsolation: true, sandbox: true,
@@ -61,7 +128,7 @@ function getOrCreate(service, space) {
     webviewTag: false, navigateOnDragDrop: false
   }});
   const wc = view.webContents;
-  const entry = {key, service, space, view, error: null, lastUsed: Date.now()};
+  const entry = {key, service, space, view, error: null, unread:null, lastNotified:0, lastUsed: Date.now()};
   views.set(key, entry);
   wc.on('will-navigate', details => { if (!allowedURL(service, details.url)) details.preventDefault(); });
   wc.on('will-redirect', details => { if (details.isMainFrame && !allowedURL(service, details.url)) details.preventDefault(); });
@@ -70,16 +137,17 @@ function getOrCreate(service, space) {
     return {action:'deny'};
   });
   wc.on('will-attach-webview', event => event.preventDefault());
-  wc.on('did-start-loading', () => { entry.error = null; publish(entry); });
-  wc.on('did-stop-loading', () => publish(entry));
-  wc.on('did-navigate', () => publish(entry));
-  wc.on('did-navigate-in-page', () => publish(entry));
+  wc.on('did-start-loading', () => { entry.error = null; entry.unread = null; publish(entry); });
+  wc.on('did-stop-loading', () => { refreshActivity(entry); publish(entry); });
+  wc.on('page-title-updated', () => refreshActivity(entry));
+  wc.on('did-navigate', () => { entry.unread = null; refreshActivity(entry); publish(entry); });
+  wc.on('did-navigate-in-page', () => { refreshActivity(entry); publish(entry); });
   wc.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-    if (isMainFrame && code !== -3) { entry.error = description; publish(entry); }
+    if (isMainFrame && code !== -3) { entry.error = description; entry.unread = null; publish(entry); }
   });
-  wc.on('render-process-gone', () => { entry.error = 'Процесс страницы остановлен. Нажмите обновить.'; publish(entry); });
+  wc.on('render-process-gone', () => { entry.error = 'Процесс страницы остановлен. Нажмите обновить.'; entry.unread = null; publish(entry); });
   wc.on('destroyed', () => { if (views.get(key) === entry) { views.delete(key); if (visibleKey === key) visibleKey = null; } });
-  void wc.loadURL(services[service].url).catch(error => { if (!entry.error && !wc.isDestroyed()) { entry.error = error.message; publish(entry); } });
+  void wc.loadURL(services[service].url).catch(error => { if (!entry.error && !wc.isDestroyed()) { entry.error = 'Не удалось загрузить страницу'; entry.unread = null; publish(entry); } });
   return entry;
 }
 function applyBounds(entry, rect) {
@@ -110,12 +178,23 @@ handle('home', (service, space) => { const entry = matchingEntry(service, space)
 handle('external', service => { if (!isService(service)) throw new Error('Unsupported service'); return shell.openExternal(services[service].url); });
 handle('unload', (service, space) => unload(sessionKey(service, space)));
 handle('unload-background', () => { let count = 0; for (const key of [...views.keys()]) if (key !== visibleKey && unload(key)) count++; return count; });
+handle('preferences', value => {
+  if (!value || !['Eco','Balanced','Performance'].includes(value.mode) ||
+      !['autoUnload','notifications','closeToTray'].every(k=>typeof value[k]==='boolean')) throw new Error('Invalid preferences');
+  preferences = {mode:value.mode,autoUnload:value.autoUnload,notifications:value.notifications,closeToTray:value.closeToTray};
+  return {trayAvailable:!!tray};
+});
+handle('minimize-to-tray', () => {
+  if (!tray) return false;
+  window.hide();
+  return true;
+});
 handle('metrics', () => {
   const metrics = app.getAppMetrics();
   return { processes: metrics.length,
     memoryMB: Math.round(metrics.reduce((sum, p) => sum + (p.memory?.workingSetSize || 0), 0) / 1024),
     cpu: Math.round(metrics.reduce((sum, p) => sum + (p.cpu?.percentCPUUsage || 0), 0) * 10) / 10,
-    loaded: [...views.values()].map(snapshot) };
+    loaded: [...views.values()].map(snapshot), notices:[...notices], trayAvailable:!!tray };
 });
 function createWindow() {
   window = new BrowserWindow({width: 1360, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#10101c',
@@ -127,7 +206,10 @@ function createWindow() {
   window.webContents.setWindowOpenHandler(() => ({action:'deny'}));
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('did-start-navigation', details => { if (details.isMainFrame) hide(); });
-  window.on('close', () => { hide(); for (const key of [...views.keys()]) unload(key); });
+  window.on('close', event => {
+    if (!quitting && preferences.closeToTray && tray) { event.preventDefault(); window.hide(); return; }
+    hide(); for (const key of [...views.keys()]) unload(key);
+  });
   window.on('closed', () => { window = null; });
   void window.loadFile(rendererPath);
 }
@@ -135,6 +217,15 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   createWindow();
-  app.on('activate', () => { if (!window) createWindow(); });
+  createTray();
+  timer = setInterval(housekeeping, 5_000);
+  timer.unref();
+  app.on('activate', showWindow);
 });
+app.on('before-quit', () => { quitting=true; if(timer)clearInterval(timer); if(tray){tray.destroy();tray=null;} });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+// The offline smoke harness imports this module in an isolated temporary profile.
+if (require.main === module) {
+  if (!app.requestSingleInstanceLock()) app.quit();
+  else app.on('second-instance',showWindow);
+}
