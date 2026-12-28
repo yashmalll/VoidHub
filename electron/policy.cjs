@@ -27,10 +27,17 @@ function allowedURL(service, value) {
     return url.protocol === 'https:' && !url.username && !url.password && (url.port === '' || url.port === '443') && services[service].hosts.includes(url.hostname);
   } catch { return false; }
 }
+function navigationTarget(service, history, direction) {
+  if(direction!=='back'&&direction!=='forward')throw new Error('Invalid navigation direction');
+  const step=direction==='back'?-1:1;
+  if(!history.canGoToOffset(step))return null;
+  const entry=history.getEntryAtIndex(history.getActiveIndex()+step);
+  return entry&&allowedURL(service,entry.url)?step:null;
+}
 function clampBounds(rect, windowBounds) {
   if (!rect || !['x','y','width','height'].every(k => Number.isFinite(rect[k]))) throw new Error('Invalid view bounds');
   const x = Math.min(windowBounds.width, Math.max(0, Math.round(rect.x)));
   const y = Math.min(windowBounds.height, Math.max(0, Math.round(rect.y)));
   return {x, y, width: Math.max(0, Math.min(windowBounds.width - x, Math.round(rect.width))), height: Math.max(0, Math.min(windowBounds.height - y, Math.round(rect.height)))};
 }
-module.exports = { services, isService, validateSpace, sessionKey, allowedURL, clampBounds };
+module.exports = { services, isService, validateSpace, sessionKey, allowedURL, navigationTarget, clampBounds };

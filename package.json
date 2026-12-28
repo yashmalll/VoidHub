@@ -1,7 +1,7 @@
 {
   "name": "void-hub-nebula",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -9,7 +9,8 @@
     "desktop": "npm run build && electron .",
     "test": "node --test electron/*.test.cjs",
     "electron:install": "node node_modules/electron/install.js",
-    "test:desktop": "npm run build && electron electron/smoke.cjs"
+    "test:desktop": "npm run build && electron electron/smoke.cjs",
+    "package": "npm run build && node scripts/package-desktop.cjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

@@ -33,7 +33,7 @@ test('notification only for increases from known baselines',()=>{
 test('automatic eviction is opt-in and protects active, loading and audio views',()=>{
   const base={mode:'Eco',enabled:true,active:false,loading:false,audible:false,lastUsed:0,now:120000};
   assert.equal(shouldUnload(base),true);
-  for(const flags of [{enabled:false},{active:true},{loading:true},{audible:true},{now:119999},{mode:'Balanced'},{mode:'Performance'}])
+  for(const flags of [{enabled:false},{active:true},{loading:true},{audible:true},{pinned:true},{now:119999},{mode:'Balanced'},{mode:'Performance'}])
     assert.equal(shouldUnload({...base,...flags}),false);
   assert.equal(shouldUnload({...base,mode:'Balanced',now:900000}),true);
 });

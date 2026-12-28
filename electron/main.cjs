@@ -2,7 +2,7 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, Tray, Menu, Notification } = require('electron');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { services, isService, validateSpace, sessionKey, allowedURL, clampBounds } = require('./policy.cjs');
+const { services, isService, validateSpace, sessionKey, allowedURL, navigationTarget, clampBounds } = require('./policy.cjs');
 const { contentURL, parseTitle, shouldUnload, increased } = require('./activity.cjs');
 const rendererPath = join(__dirname, '../dist/index.html');
 const rendererURL = pathToFileURL(rendererPath).href;
@@ -13,6 +13,7 @@ const configuredSessions = new Set();
 const MAX_LOADED = 12;
 let tray = null, quitting = false, timer = null;
 let preferences = {mode:'Balanced', autoUnload:false, notifications:true, closeToTray:false};
+let pinnedKeys = new Set();
 const notices = [];
 const notificationObjects = new Set();
 
@@ -75,7 +76,7 @@ function housekeeping() {
     if (wc.isDestroyed()) continue;
     refreshActivity(entry);
     if (shouldUnload({mode:preferences.mode,enabled:preferences.autoUnload,
-        active:entry.key===visibleKey,loading:wc.isLoading(),audible:wc.isCurrentlyAudible(),
+        active:entry.key===visibleKey,loading:wc.isLoading(),audible:wc.isCurrentlyAudible(),pinned:pinnedKeys.has(entry.key),
         lastUsed:entry.lastUsed,now})) unload(entry.key);
   }
 }
@@ -95,7 +96,7 @@ function hide() {
 function originOf(url) { try{return new URL(url).origin;}catch{return '';} }
 function snapshot(entry) {
   const wc = entry.view.webContents;
-  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread, audible: wc.isCurrentlyAudible()};
+  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread, audible: wc.isCurrentlyAudible(), pinned:pinnedKeys.has(entry.key), canBack:navigationTarget(entry.service,wc.navigationHistory,'back')!==null, canForward:navigationTarget(entry.service,wc.navigationHistory,'forward')!==null};
 }
 function publish(entry) {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && views.has(entry.key))
@@ -180,12 +181,26 @@ handle('bounds', (service, space, rect) => { const entry = matchingEntry(service
 handle('hide', (service, space) => { if (visibleKey === sessionKey(service, space)) hide(); });
 handle('reload', (service, space) => { const entry = matchingEntry(service, space); if (entry) { entry.error = null; if (!entry.view.webContents.getURL()) void entry.view.webContents.loadURL(services[service].url).catch(() => {}); else entry.view.webContents.reload(); } });
 handle('home', (service, space) => { const entry = matchingEntry(service, space); if (entry) void entry.view.webContents.loadURL(services[service].url).catch(() => {}); });
+handle('navigate', (service,space,direction) => {
+  if(direction!=='back'&&direction!=='forward')throw new Error('Invalid navigation direction');
+  const entry=matchingEntry(service,space);
+  if(!entry||entry.key!==visibleKey)return false;
+  const history=entry.view.webContents.navigationHistory;
+  const step=navigationTarget(service,history,direction);
+  if(step===null)return false;
+  history.goToOffset(step);
+  return true;
+});
 handle('external', service => { if (!isService(service)) throw new Error('Unsupported service'); return shell.openExternal(services[service].url); });
 handle('unload', (service, space) => unload(sessionKey(service, space)));
-handle('unload-background', () => { let count = 0; for (const key of [...views.keys()]) if (key !== visibleKey && unload(key)) count++; return count; });
+handle('unload-background', () => { let count = 0; for (const key of [...views.keys()]) if (key !== visibleKey && !pinnedKeys.has(key) && !views.get(key)?.view.webContents.isCurrentlyAudible() && unload(key)) count++; return count; });
 handle('preferences', value => {
   if (!value || !['Eco','Balanced','Performance'].includes(value.mode) ||
       !['autoUnload','notifications','closeToTray'].every(k=>typeof value[k]==='boolean')) throw new Error('Invalid preferences');
+  const pins=value.pinned??[];
+  if(!Array.isArray(pins)||pins.length>120||!pins.every(p=>p&&isService(p.service)&&typeof p.space==='string'))throw new Error('Invalid pinned sessions');
+  const nextPins=new Set(pins.map(p=>sessionKey(p.service,p.space)));
+  pinnedKeys=nextPins;
   preferences = {mode:value.mode,autoUnload:value.autoUnload,notifications:value.notifications,closeToTray:value.closeToTray};
   return {trayAvailable:!!tray};
 });

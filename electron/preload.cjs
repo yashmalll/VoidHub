@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('voidDesktop', {
   bounds: (service, space, bounds) => ipcRenderer.invoke('void:bounds', service, space, bounds),
   hide: (service, space) => ipcRenderer.invoke('void:hide', service, space),
   reload: (service, space) => ipcRenderer.invoke('void:reload', service, space),
+  navigate: (service, space, direction) => ipcRenderer.invoke('void:navigate',service,space,direction),
   home: (service, space) => ipcRenderer.invoke('void:home', service, space),
   external: service => ipcRenderer.invoke('void:external', service),
   unload: (service, space) => ipcRenderer.invoke('void:unload', service, space),

@@ -37,8 +37,8 @@ function parseTitle(service, title) {
 function idleLimit(mode) {
   return mode === 'Eco' ? 2 * 60_000 : mode === 'Balanced' ? 15 * 60_000 : Infinity;
 }
-function shouldUnload({mode, enabled, active, loading, audible, lastUsed, now}) {
-  return enabled && !active && !loading && !audible && now - lastUsed >= idleLimit(mode);
+function shouldUnload({mode, enabled, active, loading, audible, pinned, lastUsed, now}) {
+  return enabled && !active && !loading && !audible && !pinned && now - lastUsed >= idleLimit(mode);
 }
 function increased(previous, current) {
   return Number.isSafeInteger(previous) && Number.isSafeInteger(current) && current > previous;

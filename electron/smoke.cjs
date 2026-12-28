@@ -84,14 +84,35 @@ app.whenReady().then(async()=>{
     assert.equal(await shell("document.querySelector('.rail-service').title.startsWith('VK')"),true);
     // Three additional services are direct WebContentsView entry points, not unread sources.
     for(const [service,domain] of [['Spotify','open.spotify.com'],['Яндекс Музыка','music.yandex.ru'],['Яндекс','ya.ru']]){
-      session.fromPartition(sessionKey(service,'Личное')).protocol.handle('https', () => new Response('<title>(42) '+service+'</title><p>Offline fixture</p>',{headers:{'Content-Type':'text/html; charset=utf-8'}}));
+      session.fromPartition(sessionKey(service,'Личное')).protocol.handle('https', () => new Response('<title>(42) '+service+'</title><p>Offline fixture</p>'+(service==='Яндекс'?'<a id="fixture-link" href="https://ya.ru/search/?text=fixture">Test result</a>':''),{headers:{'Content-Type':'text/html; charset=utf-8'}}));
       await shell('document.querySelector('+JSON.stringify('.rail-service[aria-label="'+service+'"]')+').click()');
       await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service===service&&s.url==='https://'+domain&&!s.loading));
       const state=(await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service===service);
       assert.equal(state.unread,null);
       assert.equal(state.space,'Личное');
     }
-    await shell("document.querySelector('.primary-nav button:last-child').click()");
+    // Navigate a same-site link using the real native web contents, then the shell back/forward buttons.
+    const searchView=webContents.getAllWebContents().find(w=>w.session===session.fromPartition(sessionKey('Яндекс','Личное')));
+    assert.ok(searchView);
+    await searchView.executeJavaScript("document.getElementById('fixture-link').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='Яндекс')?.canBack===true);
+    await until(async()=>await shell("!document.querySelector('[aria-label=\"Назад\"]')?.disabled"));
+    await shell("document.querySelector('[aria-label=\"Назад\"]').click()");
+    await until(async()=>searchView.getURL()==='https://ya.ru/');
+    await until(async()=>await shell("!document.querySelector('[aria-label=\"Вперёд\"]')?.disabled"));
+    await shell("document.querySelector('[aria-label=\"Вперёд\"]').click()");
+    await until(async()=>searchView.getURL().includes('/search/?text=fixture'));
+    assert.equal(await shell("(async()=>{try{await window.voidDesktop.navigate('Яндекс','Личное','invalid');return false}catch{return true}})()"),true);
+    await shell("document.querySelector('[aria-label=\"Закрепить сессию\"]').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='Яндекс')?.pinned===true);
+    await shell("document.querySelector('[data-nav=Catalog]').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Показывать сервис Spotify\"]')"));
+    await capture('09-catalog');
+    await shell("document.querySelector('[aria-label=\"Показывать сервис Spotify\"]').click()");
+    await until(async()=>await shell("!document.querySelector('.rail-service[aria-label=Spotify]')"));
+    await shell("(()=>{const el=document.querySelector('[aria-label=\"Пространство для сервисов\"]');el.value='Работа';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Показывать сервис Spotify\"]').getAttribute('aria-pressed')==='true'"));
+    await shell("document.querySelector('[data-nav=Settings]').click()");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
     await capture('02-settings');
     await shell("document.querySelector('[aria-label=\"Палитра\"] button:last-child').click()");
@@ -110,6 +131,8 @@ app.whenReady().then(async()=>{
     await win.webContents.reload();
     await until(async()=>await shell("document.querySelector('.shell')?.classList.contains('solid')"));
     assert.equal(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')"),false);
+    assert.ok(await shell("!document.querySelector('.rail-service[aria-label=Spotify]')&&!!document.querySelector('.recent-entry')"),'Catalog and recent sessions persist');
+    assert.equal((await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='Яндекс').pinned,true);
     assert.ok(await shell("document.querySelector('.shell').classList.contains('monolith')&&document.querySelector('.shell').classList.contains('comfortable')&&document.querySelector('.shell').style.getPropertyValue('--glass-opacity')==='0.59'"));
     // Browser-renderer preferences persist after reload; show again for subsequent tests.
     await shell("document.querySelector('.primary-nav button:last-child').click()");
@@ -119,6 +142,10 @@ app.whenReady().then(async()=>{
     await shell("document.querySelector('.primary-nav button:nth-child(4)').click()");
     await until(async()=>await shell("document.querySelectorAll('.resource-row').length===4"));
     await capture('08-resources');
+    await shell("Array.from(document.querySelectorAll('.desktop-resources button')).find(b=>b.textContent.includes('Выгрузить свободные')).click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.length===1);
+    assert.equal((await shell("window.voidDesktop.metrics()")).loaded[0].service,'Яндекс');
+    assert.equal((await shell("window.voidDesktop.metrics()")).loaded[0].pinned,true);
     await shell("window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))");
     await until(async()=>await shell("!!document.querySelector('.message-open')&&document.activeElement?.id==='search'"));
     await shell("document.querySelector('.message-open').click()");
@@ -139,7 +166,7 @@ app.whenReady().then(async()=>{
     assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('.shell').scrollWidth<=document.querySelector('.shell').clientWidth+2"),'No horizontal overflow in narrow browser');
     await capture('06-narrow-browser',narrow);
     narrow.destroy();
-    console.log('Electron smoke passed: nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, Inbox and compact layout.');
+    console.log('Electron smoke passed: nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, Inbox and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });

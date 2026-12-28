@@ -18,3 +18,12 @@ test('native bounds cannot escape window', () => {
   assert.deepEqual(clampBounds({x:-10,y:999,width:100,height:10},{width:500,height:300}),{x:0,y:300,width:100,height:0});
   assert.throws(()=>clampBounds({x:NaN,y:0,width:1,height:1},{width:5,height:5}));
 });
+
+test('history navigation stays on allowlisted origins',()=>{
+  const {navigationTarget}=require('./policy.cjs');
+  const entries=[{url:'https://ya.ru/'},{url:'https://ya.ru/search/?text=fixture'},{url:'https://external.example/'}];
+  const history={canGoToOffset:step=>1+step>=0&&1+step<entries.length,getEntryAtIndex:i=>entries[i],getActiveIndex:()=>1};
+  assert.equal(navigationTarget('Яндекс',history,'back'),-1);
+  assert.equal(navigationTarget('Яндекс',history,'forward'),null);
+  assert.throws(()=>navigationTarget('Яндекс',history,'arbitrary'));
+});

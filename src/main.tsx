@@ -1,19 +1,20 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity,ArrowUpRight,Bell,Check,ChevronRight,Folder,Inbox,Layers,LayoutGrid,Menu,Minimize2,Orbit,Plus,RefreshCw,Search,Settings, X} from 'lucide-react';
-import {desktop,LiveService,DesktopResources,type DesktopPreferences,type Metrics,type ServiceName} from './desktop';
+import {Activity,ArrowUpRight,Bell,Check,ChevronRight,Folder,Grid2X2,Inbox,Layers,LayoutGrid,Menu,Minimize2,Orbit,Pin,Plus,RefreshCw,Search,Settings, X} from 'lucide-react';
+import {desktop,LiveService,DesktopResources,type DesktopPreferences,type Metrics,type ServiceName,type SessionRef} from './desktop';
 import {communication,media,utilities,services,seed,urls,type Message} from './data';
 import {InboxView} from './inbox';
 import {CheckMark,PageTitle,Section,Segmented,ServiceIcon,Toggle} from './ui';
 import './style.css';
 
-type View='Overview'|'Inbox'|'Pulse'|'Resources'|'Settings'|ServiceName;
+type View='Overview'|'Inbox'|'Pulse'|'Resources'|'Settings'|'Catalog'|ServiceName;
 const ALL='Все пространства';
 const navigation=[
   {id:'Overview',label:'Обзор',icon:LayoutGrid},
   {id:'Inbox',label:'Unified Inbox',icon:Inbox},
   {id:'Pulse',label:'Уведомления',icon:Bell},
   {id:'Resources',label:'Ресурсы',icon:Activity},
+  {id:'Catalog',label:'Сервисы',icon:Grid2X2},
   {id:'Settings',label:'Настройки',icon:Settings},
 ] as const;
 const isService=(v:View):v is ServiceName=>services.includes(v as ServiceName);
@@ -31,6 +32,10 @@ function App(){
   const [spaces,setSpaces]=useSaved('spaces',['Личное','Работа']);
   const [hiddenSpaces,setHiddenSpaces]=useSaved<string[]>('hidden-spaces',[]);
   const [space,setSpace]=useSaved('space',ALL);
+  const [serviceVisibility,setServiceVisibility]=useSaved<{space:string;hidden:ServiceName[]}[]>('service-visibility',[]);
+  const [recent,setRecent]=useSaved<SessionRef[]>('recent-services',[]);
+  const [pins,setPins]=useSaved<SessionRef[]>('pinned-sessions',[]);
+  const [catalogWorkspace,setCatalogWorkspace]=useState<string|null>(null);
   const [mode,setMode]=useSaved('mode','Balanced');
   const [theme,setTheme]=useSaved('theme-style','Nebula');
   const [accent,setAccent]=useSaved('accent','#b1a3e4');
@@ -51,6 +56,16 @@ function App(){
   const realMode:DesktopPreferences['mode']=mode==='Eco'||mode==='Performance'?mode:'Balanced';
   const displaySpaces=spaces.filter(s=>!hiddenSpaces.includes(s));
   const activeSpace=space===ALL||spaces.includes(space)?space:ALL;
+  const visibleIn=(service:ServiceName,target:string)=>!(serviceVisibility.find(s=>s.space===target)?.hidden??[]).includes(service);
+  const visibleService=(service:ServiceName)=>activeSpace===ALL?spaces.some(s=>visibleIn(service,s)):visibleIn(service,activeSpace);
+  const catalogSpace=catalogWorkspace&&spaces.includes(catalogWorkspace)?catalogWorkspace:activeSpace===ALL?(displaySpaces[0]??spaces[0]??'Личное'):activeSpace;
+  const toggleService=(service:ServiceName,target:string,visible:boolean)=>setServiceVisibility(old=>{
+    const hidden=old.find(s=>s.space===target)?.hidden??[];
+    return [...old.filter(s=>s.space!==target),{space:target,hidden:visible?hidden.filter(x=>x!==service):[...new Set([...hidden,service])]}];
+  });
+  const isPinned=(ref:SessionRef)=>pins.some(p=>p.service===ref.service&&p.space===ref.space);
+  const togglePin=(ref:SessionRef)=>setPins(old=>old.some(p=>p.service===ref.service&&p.space===ref.space)?old.filter(p=>p.service!==ref.service||p.space!==ref.space):old.length>=120?old:[...old,ref]);
+  const remember=(ref:SessionRef)=>setRecent(old=>[ref,...old.filter(p=>p.service!==ref.service||p.space!==ref.space)].slice(0,8));
   const scoped=messages.filter(m=>activeSpace===ALL||m.space===activeSpace);
   const scopedSessions=(metrics?.loaded??[]).filter(s=>activeSpace===ALL||s.space===activeSpace);
   const scopedNotices=(metrics?.notices??[]).filter(n=>activeSpace===ALL||n.space===activeSpace);
@@ -61,13 +76,14 @@ function App(){
     const known=scopedSessions.filter(s=>s.service===service&&s.unread!==null);
     return known.length?known.reduce((sum,s)=>sum+(s.unread??0),0):null;
   };
-  const sortedCommunication=[...communication].sort((a,b)=>(count(b)??-1)-(count(a)??-1));
+  const sortedCommunication=communication.filter(visibleService).sort((a,b)=>(count(b)??-1)-(count(a)??-1));
+  const shownMedia=media.filter(visibleService),shownUtilities=utilities.filter(visibleService);
   const badgeText=(s:ServiceName)=>{const n=count(s);return n===null?'—':n>99?'99+':String(n)};
   const effectiveAccent=/^#[0-9a-f]{6}$/i.test(accent)?accent:'#b1a3e4';
   const rgb=effectiveAccent.slice(1).match(/../g)!.map(x=>parseInt(x,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
   const accentInk=rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722>.179?'#14131a':'#ffffff';
 
-  useEffect(()=>{if(!desktop)return;void desktop.preferences({mode:realMode,autoUnload,notifications,closeToTray}).catch(()=>{})},[realMode,autoUnload,notifications,closeToTray]);
+  useEffect(()=>{if(!desktop)return;void desktop.preferences({mode:realMode,autoUnload,notifications,closeToTray,pinned:pins}).catch(()=>{})},[realMode,autoUnload,notifications,closeToTray,pins]);
   useEffect(()=>{
     const api=desktop;if(!api)return;
     let active=true,busy=false;
@@ -78,13 +94,17 @@ function App(){
   useEffect(()=>()=>{if(toastTimer.current)clearTimeout(toastTimer.current)},[]);
   const notify=(text:string)=>{setToast(text);if(toastTimer.current)clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(''),2500)};
   const go=(next:View,targetSpace?:string)=>{
-    if(targetSpace)setSpace(targetSpace);
-    else if(desktop&&isService(next)&&activeSpace===ALL)setSpace(displaySpaces[0]??spaces[0]??'Личное');
+    let destination=targetSpace??activeSpace;
+    if(desktop&&isService(next)&&destination===ALL)destination=displaySpaces.find(s=>visibleIn(next,s))??spaces.find(s=>visibleIn(next,s))??spaces[0]??'Личное';
+    if(destination!==activeSpace)setSpace(destination);
+    if(desktop&&isService(next))remember({service:next,space:destination});
+    if(next==='Catalog')setCatalogWorkspace(destination===ALL?null:destination);
     setView(next);setLive(!!desktop&&isService(next));setMenu(false);
   };
   const chooseSpace=(next:string)=>{
     setSpace(next);setMenu(false);
-    if(next===ALL&&useLive){setLive(false);setView('Overview')}
+    if(useLive&&isService(view)){if(next===ALL||!visibleIn(view,next)){setLive(false);setView('Overview')}else remember({service:view,space:next})}
+    if(view==='Catalog')setCatalogWorkspace(next===ALL?null:next);
   };
   const toggleSpace=(name:string,visible:boolean)=>{
     setHiddenSpaces(old=>visible?old.filter(s=>s!==name):[...new Set([...old,name])]);
@@ -96,7 +116,7 @@ function App(){
     window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);
   },[]);
   const resetStyle=()=>{setTheme('Nebula');setAccent('#b1a3e4');setRadius(5);setEffects(true);setGlass(true);setOpacity(82);setBlur(18);setDensity('Compact')};
-  const known=communication.map(count).filter((n):n is number=>n!==null);
+  const known=sortedCommunication.map(count).filter((n):n is number=>n!==null);
   const displayTitle=isService(view)?view:navigation.find(n=>n.id===view)?.label;
   const railService=(s:ServiceName)=><button key={s} className={'rail-service '+(view===s?'active':'')} aria-label={s} title={s+(communication.includes(s)?' · индикатор '+(count(s)??'недоступен'):'')} onClick={()=>go(s)} aria-current={view===s?'page':undefined}><ServiceIcon service={s} size={20}/>{(count(s)??0)>0&&<b className="counter">{badgeText(s)}</b>}{scopedSessions.some(x=>x.service===s&&x.audible)&&<i className="playing-dot" title="Воспроизведение"/>}</button>;
   const noticeRows=(limit?:number)=><div className="panel event-list">{scopedNotices.slice(0,limit).map(n=><button className="activity-event" key={n.id} onClick={()=>go(n.service,n.space)}><ServiceIcon service={n.service}/><span><strong>{n.service}</strong><small>{n.space} · индикатор {n.count}</small></span><time>{new Date(n.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time><ChevronRight size={15}/></button>)}{scopedNotices.length===0&&<div className="empty small-empty"><Bell size={20}/><span>Изменений индикаторов пока нет.</span></div>}</div>;
@@ -105,13 +125,13 @@ function App(){
   return <div className={'shell '+(glass?'glass ':'solid ')+(theme==='Monolith'?'monolith ':'nebula ')+(density==='Comfortable'?'comfortable ':'compact ')+(effects?'motion':'no-motion')} style={{'--accent':effectiveAccent,'--accent-ink':accentInk,'--radius':range(radius,0,16,5)+'px','--glass-opacity':range(opacity,45,95,82)/100,'--glass-blur':range(blur,0,30,18)+'px'} as React.CSSProperties}>
     <aside className="rail" aria-label="Сервисы">
       <button className="logo" title="Обзор" aria-label="Обзор" onClick={()=>go('Overview')}><Orbit size={24} strokeWidth={1.7}/></button>
-      <div className="rail-scroll"><div className="rail-group">{sortedCommunication.map(railService)}</div><div className="rail-divider"/><div className="rail-group">{media.map(railService)}</div><div className="rail-divider"/><div className="rail-group">{utilities.map(railService)}</div></div>
+      <div className="rail-scroll">{sortedCommunication.length>0&&<div className="rail-group">{sortedCommunication.map(railService)}</div>}{shownMedia.length>0&&<><div className="rail-divider"/><div className="rail-group">{shownMedia.map(railService)}</div></>}{shownUtilities.length>0&&<><div className="rail-divider"/><div className="rail-group">{shownUtilities.map(railService)}</div></>}</div>
       <button className="icon-button rail-settings" title="Настройки" aria-label="Настройки" onClick={()=>go('Settings')}><Settings size={19}/></button>
     </aside>
     <aside className={'sidebar '+(menu?'mobile-open':'')} aria-label="Навигация">
-      <div className="brand"><div><strong>Void Hub</strong><small>Nebula / 0.4.0</small></div><button className="icon-button mobile-close" onClick={()=>setMenu(false)} aria-label="Закрыть меню"><X size={18}/></button></div>
+      <div className="brand"><div><strong>Void Hub</strong><small>Nebula / 0.5.0</small></div><button className="icon-button mobile-close" onClick={()=>setMenu(false)} aria-label="Закрыть меню"><X size={18}/></button></div>
       <button className="search-side" onClick={focusSearch}><Search size={16}/> <span>Поиск в Inbox</span><kbd>Ctrl K</kbd></button>
-      <nav className="primary-nav">{navigation.map(({id,label,icon:Icon})=><button className={'nav-item '+(view===id?'active':'')} key={id} onClick={()=>go(id)} aria-current={view===id?'page':undefined}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{id==='Inbox'&&!desktop&&<b>{scoped.filter(m=>m.unread).length}</b>}{id==='Pulse'&&desktop&&scopedNotices.length>0&&<b>{scopedNotices.length}</b>}</button>)}</nav>
+      <nav className="primary-nav">{navigation.map(({id,label,icon:Icon})=><button className={'nav-item '+(view===id?'active':'')} key={id} data-nav={id} onClick={()=>go(id)} aria-current={view===id?'page':undefined}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{id==='Inbox'&&!desktop&&<b>{scoped.filter(m=>m.unread).length}</b>}{id==='Pulse'&&desktop&&scopedNotices.length>0&&<b>{scopedNotices.length}</b>}</button>)}</nav>
       <div className="nav-heading"><span>Пространства</span><button className="icon-button" title="Добавить пространство" onClick={()=>setModal(true)}><Plus size={16}/></button></div>
       <div className="spaces"><button className={'nav-item '+(activeSpace===ALL?'space-active':'')} onClick={()=>chooseSpace(ALL)}><Layers size={16}/><span>{ALL}</span></button>{displaySpaces.map(s=><button className={'nav-item '+(activeSpace===s?'space-active':'')} key={s} onClick={()=>chooseSpace(s)}><Folder size={16}/><span>{s}</span></button>)}</div>
       {displaySpaces.length===0&&<small className="sidebar-hint">Все пространства скрыты из меню.</small>}
@@ -122,21 +142,29 @@ function App(){
     <main className={useLive?'native-main':''}>
       <header className="top"><div className="row breadcrumbs"><button className="icon-button mobile-menu" title="Меню" onClick={()=>setMenu(!menu)}><Menu size={19}/></button><span className="breadcrumb">{activeSpace}</span><ChevronRight size={14}/><strong>{displayTitle}</strong></div><div className="row top-actions"><span className="mode-label"><i className={'status-dot '+(desktop?'online':'')}/>{desktop?'Electron':'Демо'}</span><button className="icon-button" title="Уведомления" onClick={()=>go('Pulse')}><Bell size={18}/></button><button className="icon-button" title="Настройки" onClick={()=>go('Settings')}><Settings size={18}/></button>{desktop&&metrics?.trayAvailable&&<button className="icon-button" title="Свернуть в трей" onClick={()=>void desktop?.minimizeToTray().catch(()=>notify('Трей недоступен'))}><Minimize2 size={18}/></button>}</div></header>
       <div className={'content '+(useLive?'native-content':view==='Inbox'||view==='Pulse'&&!desktop||isService(view)&&communication.includes(view)?'inbox-content':'')}>
-      {useLive&&isService(view)?<LiveService key={view+activeSpace} service={view} space={activeSpace===ALL?(spaces[0]??'Личное'):activeSpace} onClose={()=>go('Overview')} paused={menu||modal}/>:
+      {useLive&&isService(view)?<LiveService key={view+activeSpace} service={view} space={activeSpace===ALL?(spaces[0]??'Личное'):activeSpace} onClose={()=>go('Overview')} paused={menu||modal} pinned={isPinned({service:view,space:activeSpace})} onPin={()=>togglePin({service:view,space:activeSpace})}/>:
       view==='Overview'?<>
-        <PageTitle title="Обзор" description={activeSpace===ALL?'Сервисы во всех рабочих пространствах.':activeSpace} actions={<button className="secondary" onClick={()=>go('Resources')}><Activity size={15}/> Ресурсы</button>}/>
+        <PageTitle title="Обзор" description={activeSpace===ALL?'Сервисы во всех рабочих пространствах.':activeSpace} actions={<button className="secondary" onClick={()=>go('Catalog')}><Grid2X2 size={15}/> Сервисы</button>}/>
         <div className="overview-metrics panel"><button onClick={()=>go(desktop?'Pulse':'Inbox')}><span>{desktop?'Сумма индикаторов':'Демо-непрочитанные'}</span><strong className="numeric">{known.length?known.reduce((a,b)=>a+b,0):'—'}</strong><small>{desktop?'Не число сообщений':'В выбранном пространстве'}</small></button><button onClick={()=>go('Resources')}><span>Загруженные сессии</span><strong className="numeric">{desktop?scopedSessions.length:'—'}</strong><small>{services.length} доступных сервисов</small></button><button onClick={()=>go('Resources')}><span>Память приложения</span><strong className="numeric">{metrics?metrics.memoryMB+' МБ':'—'}</strong><small>Сумма working set</small></button></div>
-        {serviceTable(sortedCommunication,'Коммуникации')}
-        <div className="overview-columns">{serviceTable(media,'Музыка')}{serviceTable(utilities,'Инструменты')}</div>
+        {desktop&&recent.filter(r=>activeSpace===ALL||r.space===activeSpace).length>0&&<Section title="Недавние сессии" actions={<button className="text-button" onClick={()=>setRecent([])}>Очистить список</button>}><div className="recent-list">{recent.filter(r=>activeSpace===ALL||r.space===activeSpace).slice(0,4).map(r=><button key={JSON.stringify([r.service,r.space])} className="recent-entry" onClick={()=>go(r.service,r.space)}><ServiceIcon service={r.service}/><span><strong>{r.service}</strong><small>{r.space}</small></span><ChevronRight size={15}/></button>)}</div></Section>}
+        {sortedCommunication.length>0&&serviceTable(sortedCommunication,'Коммуникации')}
+        {(shownMedia.length>0||shownUtilities.length>0)&&<div className="overview-columns">{shownMedia.length>0&&serviceTable(shownMedia,'Музыка')}{shownUtilities.length>0&&serviceTable(shownUtilities,'Инструменты')}</div>}
+        {!services.some(visibleService)&&<div className="panel empty"><Grid2X2 size={23}/><strong>В этом пространстве нет видимых сервисов</strong><button className="secondary" onClick={()=>go('Catalog')}>Настроить сервисы</button></div>}
         {desktop&&<Section title="Последние события" actions={<button className="text-button" onClick={()=>go('Pulse')}>Все события <ChevronRight size={14}/></button>}>{noticeRows(4)}</Section>}
       </>:
       view==='Pulse'&&desktop?<><PageTitle title="Уведомления" description="Изменения доступных индикаторов за текущий запуск."/>{noticeRows()}<p className="hint">Первое известное значение служит базой. Неизвестный индикатор не считается нулём. Текст сообщений не считывается.</p></>:
       view==='Inbox'||view==='Pulse'||isService(view)&&communication.includes(view)?<InboxView key={view+activeSpace} messages={scoped} service={isService(view)?view:undefined} unreadOnly={view==='Pulse'} onUpdate={setMessages} onNotify={notify} desktopMode={!!desktop} searchFocus={searchFocus} openWeb={desktop&&isService(view)?()=>setLive(true):undefined}/>:
       isService(view)?<><PageTitle title={view} description="Официальная веб-версия"/><div className="panel external-service"><ServiceIcon service={view} size={28}/><strong>{new URL(urls[view]).hostname}</strong><p className="hint">В браузерном режиме встроенные страницы недоступны.</p><a className="primary" href={urls[view]} target="_blank" rel="noopener noreferrer">Открыть в браузере <ArrowUpRight size={15}/></a></div></>:
+      view==='Catalog'?<>
+        <PageTitle title="Сервисы" description="Настройте набор ярлыков для каждого рабочего пространства." actions={<select aria-label="Пространство для сервисов" value={catalogSpace} onChange={e=>setCatalogWorkspace(e.target.value)}>{spaces.map(s=><option key={s}>{s}</option>)}</select>}/>
+        <div className="catalog-info"><span>{services.filter(s=>visibleIn(s,catalogSpace)).length} из {services.length} в навигации · {catalogSpace}</span><button className="text-button" onClick={()=>setServiceVisibility(old=>old.filter(s=>s.space!==catalogSpace))}>Показать все</button></div>
+        {[[communication,'Коммуникации'],[media,'Музыка'],[utilities,'Инструменты']].map(([items,label])=><Section key={String(label)} title={String(label)}><div className="panel settings">{(items as ServiceName[]).map(s=><div key={s} className="setting catalog-row"><div className="row"><ServiceIcon service={s}/><div><strong>{s}</strong><small>{new URL(urls[s]).hostname}</small></div></div><button className="visibility-control" aria-label={'Показывать сервис '+s} aria-pressed={visibleIn(s,catalogSpace)} onClick={()=>toggleService(s,catalogSpace,!visibleIn(s,catalogSpace))}><CheckMark active={visibleIn(s,catalogSpace)}/> В навигации</button><button className="secondary" onClick={()=>go(s,catalogSpace)}>Открыть <ChevronRight size={14}/></button></div>)}</div></Section>)}
+        <p className="hint">Скрытие ярлыка не удаляет данные и не закрывает браузерную сессию. События остаются доступны в Pulse и загруженные страницы в «Ресурсах».</p>
+      </>:
       view==='Resources'?<>
         <PageTitle title="Ресурсы" description="Загруженные страницы и политика работы в фоне."/>
-        {desktop?<DesktopResources/>:<div className="panel empty"><Activity size={23}/><strong>Доступно в приложении Electron</strong><small>В веб-прототипе системные метрики не имитируются.</small></div>}
-        <Section title="Режим производительности"><div className="panel settings"><div className="setting"><div><strong>Профиль</strong><small>Eco: 2 минуты · Balanced: 15 минут · Performance: без таймера</small></div><Segmented label="Профиль производительности" options={['Eco','Balanced','Performance']} value={realMode} onChange={setMode}/></div><Toggle label="Автоматическая выгрузка" description="Только фоновые страницы без звука и загрузки. Черновики могут потеряться." value={autoUnload} onChange={setAutoUnload} disabled={!desktop}/></div><p className="hint">Выгруженные сессии не получают события. Профиль авторизации сохраняется.</p></Section>
+        {desktop?<DesktopResources pins={pins} onPin={togglePin} onOpen={ref=>go(ref.service,ref.space)}/>:<div className="panel empty"><Activity size={23}/><strong>Доступно в приложении Electron</strong><small>В веб-прототипе системные метрики не имитируются.</small></div>}
+        <Section title="Режим производительности"><div className="panel settings"><div className="setting"><div><strong>Профиль</strong><small>Eco: 2 минуты · Balanced: 15 минут · Performance: без таймера</small></div><Segmented label="Профиль производительности" options={['Eco','Balanced','Performance']} value={realMode} onChange={setMode}/></div><Toggle label="Автоматическая выгрузка" description="Только незакреплённые фоновые страницы без звука и загрузки. Черновики могут потеряться." value={autoUnload} onChange={setAutoUnload} disabled={!desktop}/></div><p className="hint">Выгруженные сессии не получают события. Профиль авторизации сохраняется.</p></Section>
       </>:
       <>
         <PageTitle title="Настройки" description="Внешний вид, пространства и поведение приложения." actions={<button className="secondary" onClick={resetStyle}><RefreshCw size={15}/> Сбросить стиль</button>}/>
@@ -150,7 +178,7 @@ function App(){
           <div className="setting"><div><strong>Скругление</strong><small>{range(radius,0,16,5)} px</small></div><input aria-label="Скругление" type="range" min="0" max="16" value={range(radius,0,16,5)} onChange={e=>setRadius(+e.target.value)}/></div>
           <Toggle label="Анимации" description="Короткие переходы интерфейса, без фоновых анимаций." value={effects} onChange={setEffects}/>
         </div></Section>
-        <Section title="Рабочие пространства" actions={<button className="secondary" onClick={()=>setModal(true)}><Plus size={15}/> Добавить</button>}><div className="panel settings">{spaces.map(s=><div className="setting" key={s}><div className="row"><Folder size={17}/><div><strong>{s}</strong><small>{hiddenSpaces.includes(s)?'Скрыто из навигации':'Отображается в навигации'}</small></div></div><button className="visibility-control" aria-label={'Показывать '+s} aria-pressed={!hiddenSpaces.includes(s)} onClick={()=>toggleSpace(s,hiddenSpaces.includes(s))}><CheckMark active={!hiddenSpaces.includes(s)}/> Показывать</button><button className="text-button" onClick={()=>{chooseSpace(s);go('Overview',s)}}>Открыть <ChevronRight size={14}/></button></div>)}</div><p className="hint">Скрытие не удаляет профиль, переписку и данные; «Все пространства» включает скрытые.</p></Section>
+        <Section title="Рабочие пространства" actions={<button className="secondary" onClick={()=>setModal(true)}><Plus size={15}/> Добавить</button>}><div className="panel settings">{spaces.map(s=><div className="setting" key={s}><div className="row"><Folder size={17}/><div><strong>{s}</strong><small>{hiddenSpaces.includes(s)?'Скрыто из навигации':'Отображается в навигации'}</small></div></div><button className="visibility-control" aria-label={'Показывать '+s} aria-pressed={!hiddenSpaces.includes(s)} onClick={()=>toggleSpace(s,hiddenSpaces.includes(s))}><CheckMark active={!hiddenSpaces.includes(s)}/> Показывать</button><button className="text-button" onClick={()=>{chooseSpace(s);go('Overview',s)}}>Открыть <ChevronRight size={14}/></button></div>)}</div><p className="hint">Скрытие не удаляет профиль, переписку и данные; «Все пространства» включает скрытые. <button className="text-button" onClick={()=>go('Catalog')}>Настроить видимые сервисы <ChevronRight size={14}/></button></p></Section>
         <Section title="Приложение"><div className="panel settings"><Toggle label="Системные уведомления" description="Только рост индикатора, без текста сообщений." value={notifications} onChange={setNotifications} disabled={!desktop}/><Toggle label="Закрывать в трей" description={metrics?.trayAvailable?'Полный выход доступен в меню трея.':'Трей недоступен в текущей среде.'} value={closeToTray} onChange={setCloseToTray} disabled={!metrics?.trayAvailable}/><div className="setting"><div><strong>Демо-данные Inbox</strong><small>Не затрагивает сторонние аккаунты и реальные сессии.</small></div><button className="secondary" onClick={()=>{setMessages(seed);notify('Демо-данные восстановлены')}}>Сбросить</button></div></div></Section>
       </>}
       </div>

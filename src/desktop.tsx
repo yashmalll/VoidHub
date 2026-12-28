@@ -1,17 +1,19 @@
 import {useEffect,useRef,useState} from 'react';
-import {Activity,ExternalLink,Globe,House,RefreshCw,Shield,Trash2,X,Volume2} from 'lucide-react';
+import {Activity,ExternalLink,Globe,House,RefreshCw,Shield,Trash2,X,Volume2,ArrowLeft,ArrowRight,Pin} from 'lucide-react';
 
 export type ServiceName = 'Telegram'|'Gmail'|'Discord'|'WhatsApp'|'VK'|'Яндекс Почта'|'Яндекс'|'Spotify'|'Яндекс Музыка';
+export type SessionRef = {service:ServiceName;space:string};
 type Bounds = {x:number;y:number;width:number;height:number};
-export type ServiceState = {key:string;service:ServiceName;space:string;state:'Active'|'Background';url:string;loading:boolean;error:string|null;unread:number|null;audible:boolean};
+export type ServiceState = {key:string;service:ServiceName;space:string;state:'Active'|'Background';url:string;loading:boolean;error:string|null;unread:number|null;audible:boolean;pinned:boolean;canBack:boolean;canForward:boolean};
 export type Notice = {id:string;service:ServiceName;space:string;count:number;at:number};
 export type Metrics = {processes:number;memoryMB:number;cpu:number;loaded:ServiceState[];notices:Notice[];trayAvailable:boolean};
-export type DesktopPreferences = {mode:'Eco'|'Balanced'|'Performance';autoUnload:boolean;notifications:boolean;closeToTray:boolean};
+export type DesktopPreferences = {mode:'Eco'|'Balanced'|'Performance';autoUnload:boolean;notifications:boolean;closeToTray:boolean;pinned:SessionRef[]};
 interface DesktopAPI {
   open(service:ServiceName,space:string,bounds:Bounds):Promise<ServiceState>;
   bounds(service:ServiceName,space:string,bounds:Bounds):Promise<void>;
   hide(service:ServiceName,space:string):Promise<void>;
   reload(service:ServiceName,space:string):Promise<void>;
+  navigate(service:ServiceName,space:string,direction:'back'|'forward'):Promise<boolean>;
   home(service:ServiceName,space:string):Promise<void>;
   external(service:ServiceName):Promise<void>;
   unload(service:ServiceName,space:string):Promise<boolean>;
@@ -23,7 +25,7 @@ interface DesktopAPI {
 }
 declare global { interface Window {voidDesktop?:DesktopAPI} }
 export const desktop=window.voidDesktop;
-export function LiveService({service,space,onClose,paused}:{service:ServiceName;space:string;onClose:()=>void;paused:boolean}){
+export function LiveService({service,space,onClose,paused,pinned,onPin}:{service:ServiceName;space:string;onClose:()=>void;paused:boolean;pinned:boolean;onPin:()=>void}){
  const ref=useRef<HTMLDivElement>(null);
  const [state,setState]=useState<ServiceState|null>(null),[error,setError]=useState('');
  useEffect(()=>{
@@ -43,15 +45,16 @@ export function LiveService({service,space,onClose,paused}:{service:ServiceName;
  const mediaService=service==='Spotify'||service==='Яндекс Музыка';
  const domain=(()=>{try{return new URL(state?.url||'').hostname}catch{return service}})();
  return <div className="live-service">
-  <div className="live-toolbar"><div className="row"><Globe size={20}/><div><strong>{service}</strong><small>Изолированная сессия · {space}</small></div></div>
+  <div className="live-toolbar"><div className="row"><button className="icon-button" title="Назад" aria-label="Назад" disabled={!state?.canBack} onClick={()=>desktop&&action(()=>desktop.navigate(service,space,'back'))}><ArrowLeft size={17}/></button><button className="icon-button" title="Вперёд" aria-label="Вперёд" disabled={!state?.canForward} onClick={()=>desktop&&action(()=>desktop.navigate(service,space,'forward'))}><ArrowRight size={17}/></button><Globe size={18}/><div><strong>{service}</strong><small>Изолированная сессия · {space}</small></div></div>
   <div className="live-address"><Shield size={14}/><span>{domain}</span>{state?.loading&&<span className="live-loading">Загрузка…</span>}{!state?.loading&&hasUnread&&<span title="Индикатор из заголовка страницы">{state?.unread??'—'}</span>}{state?.audible&&<Volume2 size={14} aria-label="Воспроизведение"/>}</div>
-  <div className="row"><button className="icon-button" title="Главная страница сервиса" onClick={()=>desktop&&action(()=>desktop.home(service,space))}><House size={18}/></button><button className="icon-button" title="Обновить" onClick={()=>desktop&&action(()=>desktop.reload(service,space))}><RefreshCw size={18}/></button><button className="icon-button" title="Открыть в системном браузере" onClick={()=>desktop&&action(()=>desktop.external(service))}><ExternalLink size={18}/></button><button className="secondary" onClick={onClose}><X size={15}/> Закрыть</button></div></div>
+  <div className="row"><button className="icon-button" title="Главная страница сервиса" onClick={()=>desktop&&action(()=>desktop.home(service,space))}><House size={18}/></button><button className="icon-button" title="Обновить" onClick={()=>desktop&&action(()=>desktop.reload(service,space))}><RefreshCw size={18}/></button><button className="icon-button" title="Открыть в системном браузере" onClick={()=>desktop&&action(()=>desktop.external(service))}><ExternalLink size={18}/></button><button className={'icon-button '+(pinned?'pinned':'')} title={pinned?'Открепить сессию':'Закрепить сессию'} aria-label="Закрепить сессию" aria-pressed={pinned} onClick={onPin}><Pin size={17} fill={pinned?'currentColor':'none'}/></button><button className="secondary" onClick={onClose}><X size={15}/> Закрыть</button></div></div>
   {(error||state?.error)&&<div className="live-error">{error||state?.error}. Попробуйте обновить или открыть в системном браузере.</div>}
   <div className="native-area" ref={ref}>{paused?'Веб-страница временно скрыта':'Загрузка веб-страницы…'}</div>
   <div className="live-footer"><Shield size={14}/> {mediaService?'Веб-плеер · поддержка DRM и входа зависит от сервиса.':service==='Яндекс'?'Поиск · внешняя ссылка: контекстное меню → открыть в браузере.':'Локальная изолированная сессия · разрешения ограничены.'}</div>
  </div>
 }
-export function DesktopResources(){
+export function DesktopResources({pins,onPin,onOpen}:{pins:SessionRef[];onPin:(ref:SessionRef)=>void;onOpen:(ref:SessionRef)=>void}){
+ const isPinned=(ref:SessionRef)=>pins.some(p=>p.service===ref.service&&p.space===ref.space);
  const [metrics,setMetrics]=useState<Metrics|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const reload=()=>desktop?.metrics();
  useEffect(()=>{let mounted=true;let running=false;const tick=async()=>{if(running)return;running=true;try{const m=await reload();if(mounted&&m){setMetrics(m);setError('')}}catch(e){if(mounted)setError(String(e))}finally{running=false}};void tick();const id=setInterval(tick,2500);return()=>{mounted=false;clearInterval(id)}},[]);
@@ -59,7 +62,7 @@ export function DesktopResources(){
  return <section className="desktop-resources"><div className="section-title"><h2><Activity size={18}/> Реальные ресурсы Electron</h2><span className="demo"><i className="status-dot"/> Локально</span></div>
  {error&&<p className="live-error">{error}</p>}
  <div className="stats"><div className="stat"><span>Память процессов</span><strong>{metrics?metrics.memoryMB+' МБ':'—'}</strong><small>Суммарный working set, не уникальная RAM</small></div><div className="stat"><span>CPU процессов</span><strong>{metrics?metrics.cpu+'%':'—'}</strong><small>По данным Electron</small></div><div className="stat"><span>Загруженные страницы</span><strong>{metrics?.loaded.length??'—'}</strong><small>{metrics?.processes??'—'} процессов</small></div></div>
- <div className="section-title"><h2>Загруженные сессии</h2><button className="secondary" disabled={busy||!metrics?.loaded.some(s=>s.state==='Background')} onClick={()=>desktop&&run(()=>desktop.unloadBackground())}><Trash2 size={15}/> Выгрузить фоновые</button></div>
- <div className="panel">{metrics?.loaded.map(s=><div className="resource-row" key={s.key}><div><strong>{s.service}</strong><small>{s.space} · {s.audible?'Воспроизведение':s.state==='Active'?'Открыт':'Фон'}{!['Spotify','Яндекс Музыка','Яндекс'].includes(s.service)&&' · Индикатор: '+(s.unread??'—')}</small></div><button className="secondary" disabled={busy} onClick={()=>desktop&&run(()=>desktop.unload(s.service,s.space))}><Trash2 size={15}/> Выгрузить</button></div>)}{!metrics?.loaded.length&&<p className="empty">Откройте веб-сервис, чтобы увидеть его здесь.</p>}</div>
- <p className="hint">Выгрузка завершает WebContents, но не удаляет постоянный профиль. Новые события из выгруженного сервиса не отслеживаются.</p></section>
+ <div className="section-title"><h2>Загруженные сессии</h2><button className="secondary" disabled={busy||!metrics?.loaded.some(s=>s.state==='Background'&&!s.audible&&!isPinned(s))} onClick={()=>desktop&&run(()=>desktop.unloadBackground())}><Trash2 size={15}/> Выгрузить свободные</button></div>
+ <div className="panel">{metrics?.loaded.map(s=><div className="resource-row" key={s.key}><div><strong>{s.service}</strong><small>{s.space} · {s.audible?'Воспроизведение':s.state==='Active'?'Открыт':'Фон'}{!['Spotify','Яндекс Музыка','Яндекс'].includes(s.service)&&' · Индикатор: '+(s.unread??'—')}</small></div><div className="session-actions"><button className={'icon-button '+(isPinned(s)?'pinned':'')} title={isPinned(s)?'Открепить':'Закрепить'} aria-label={'Закрепить '+s.service+' · '+s.space} aria-pressed={isPinned(s)} onClick={()=>onPin({service:s.service,space:s.space})}><Pin size={16} fill={isPinned(s)?'currentColor':'none'}/></button><button className="secondary" onClick={()=>onOpen({service:s.service,space:s.space})}>Открыть</button><button className="secondary" disabled={busy} title="Выгрузить эту страницу (даже закреплённую)" onClick={()=>desktop&&run(()=>desktop.unload(s.service,s.space))}><Trash2 size={15}/> Выгрузить</button></div></div>)}{!metrics?.loaded.length&&<p className="empty">Откройте веб-сервис, чтобы увидеть его здесь.</p>}</div>
+ <p className="hint">Закреплённые и звучащие страницы защищены от таймера и массовой выгрузки. Ручная выгрузка отдельной страницы завершает WebContents, но не удаляет профиль. Новые события из выгруженного сервиса не отслеживаются.</p></section>
 }

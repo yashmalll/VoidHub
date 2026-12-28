@@ -251,3 +251,14 @@ select { background:var(--panel);border:1px solid var(--line);border-radius:var(
   .service-table .indicator-heading::after { content:"Инд.";font-size:10px }
   .service-table.no-indicators .table-heading,.service-table.no-indicators .service-table-row { grid-template-columns:minmax(0,1fr) 90px }
 }
+.session-actions { display:flex;align-items:center;justify-content:flex-end;gap:7px;flex:none }
+.icon-button.pinned { color:var(--accent-text);background:var(--selection) }
+.recent-list { display:flex;gap:8px;flex-wrap:wrap }
+.recent-entry { display:flex;align-items:center;gap:8px;text-align:left;min-width:170px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel) }
+.recent-entry span:nth-child(2) { flex:1 }
+.recent-entry strong,.recent-entry small { display:block }
+.recent-entry strong { font-size:12px;font-weight:550 }
+.recent-entry:hover { background:var(--hover) }
+.catalog-info { display:flex;justify-content:space-between;align-items:center;color:var(--muted);gap:8px;font-size:12px }
+@media(max-width:1020px){.live-toolbar>div:first-child>svg{display:none}.live-toolbar .row{gap:2px}.live-toolbar .icon-button{width:26px}.live-address{padding:5px;max-width:26%}.live-toolbar .secondary{padding:5px}.live-toolbar small{display:none}}
+@media(max-width:480px){.session-actions{flex-wrap:wrap;width:100%;justify-content:flex-start}.recent-entry{min-width:0;width:100%}}
