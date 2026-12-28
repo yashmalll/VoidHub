@@ -1,7 +1,7 @@
 'use strict';
 // Run separately after build. No real service or account is contacted.
 const {app, BrowserWindow, session, webContents} = require('electron');
-const {mkdtempSync, rmSync} = require('node:fs');
+const {mkdtempSync, rmSync, mkdirSync, writeFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {tmpdir} = require('node:os');
 const {sessionKey} = require('./policy.cjs');
@@ -28,6 +28,16 @@ app.whenReady().then(async()=>{
     assert.equal(result.rejected,true);
     assert.equal(result.nodeAccess,'undefined');
     const shell = code => win.webContents.executeJavaScript(code);
+    const screenshots=process.env.VOID_SMOKE_SCREENSHOTS;
+    const capture=async (name,target=win)=>{
+      if(!screenshots)return;
+      mkdirSync(screenshots,{recursive:true});
+      await wait(250);
+      const image=await target.webContents.capturePage();
+      assert.ok(!image.isEmpty(),'Screenshot is not empty');
+      writeFileSync(join(screenshots,name+'.png'),image.toPNG());
+    };
+    await capture('01-overview');
     const until = async check => { for(let i=0;i<100;i++){ if(await check())return; await wait(100); } throw new Error('Timed out waiting for fixture'); };
     const fixtures = {
       Telegram:'(2) Telegram Web', Gmail:'Inbox (3) - Gmail', Discord:'(4) Discord',
@@ -72,7 +82,64 @@ app.whenReady().then(async()=>{
     await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='VK'&&s.space==='Личное'&&s.unread===14));
     await until(async()=> await shell("Array.from(document.querySelectorAll('.rail-service')).find(x=>x.title.startsWith('VK'))?.querySelector('.counter')?.textContent==='14'"));
     assert.equal(await shell("document.querySelector('.rail-service').title.startsWith('VK')"),true);
-    console.log('Electron smoke passed: six isolated services, title updates, unknown state, notifications, UI navigation/sorting and unload.');
+    // Three additional services are direct WebContentsView entry points, not unread sources.
+    for(const [service,domain] of [['Spotify','open.spotify.com'],['Яндекс Музыка','music.yandex.ru'],['Яндекс','ya.ru']]){
+      session.fromPartition(sessionKey(service,'Личное')).protocol.handle('https', () => new Response('<title>(42) '+service+'</title><p>Offline fixture</p>',{headers:{'Content-Type':'text/html; charset=utf-8'}}));
+      await shell('document.querySelector('+JSON.stringify('.rail-service[aria-label="'+service+'"]')+').click()');
+      await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service===service&&s.url==='https://'+domain&&!s.loading));
+      const state=(await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service===service);
+      assert.equal(state.unread,null);
+      assert.equal(state.space,'Личное');
+    }
+    await shell("document.querySelector('.primary-nav button:last-child').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
+    await capture('02-settings');
+    await shell("document.querySelector('[aria-label=\"Палитра\"] button:last-child').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('monolith')"));
+    await shell("document.querySelector('[aria-label=\"Плотность интерфейса\"] button:last-child').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('comfortable')"));
+    // Set range using the native setter so React receives a genuine changed input.
+    await shell("(()=>{const input=document.querySelector('[aria-label=\"Непрозрачность стекла\"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'59');input.dispatchEvent(new Event('input',{bubbles:true}))})()");
+    await until(async()=>await shell("document.querySelector('.shell').style.getPropertyValue('--glass-opacity')==='0.59'"));
+    await capture('07-monolith-glass');
+    await shell("document.querySelector('[aria-label=\"Liquid Glass\"]').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('solid')"));
+    await shell("document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
+    await until(async()=>!(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')")));
+    assert.equal(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')"),false);
+    await win.webContents.reload();
+    await until(async()=>await shell("document.querySelector('.shell')?.classList.contains('solid')"));
+    assert.equal(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')"),false);
+    assert.ok(await shell("document.querySelector('.shell').classList.contains('monolith')&&document.querySelector('.shell').classList.contains('comfortable')&&document.querySelector('.shell').style.getPropertyValue('--glass-opacity')==='0.59'"));
+    // Browser-renderer preferences persist after reload; show again for subsequent tests.
+    await shell("document.querySelector('.primary-nav button:last-child').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
+    await shell("Array.from(document.querySelectorAll('.page-actions button')).find(b=>b.textContent.includes('Сбросить стиль')).click();document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('glass')"));
+    await shell("document.querySelector('.primary-nav button:nth-child(4)').click()");
+    await until(async()=>await shell("document.querySelectorAll('.resource-row').length===4"));
+    await capture('08-resources');
+    await shell("window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))");
+    await until(async()=>await shell("!!document.querySelector('.message-open')&&document.activeElement?.id==='search'"));
+    await shell("document.querySelector('.message-open').click()");
+    await until(async()=>!!(await shell("document.querySelector('.reading-content h2')?.textContent")));
+    await capture('03-inbox');
+    assert.ok(await shell("innerWidth<=1020||innerHeight<800||document.querySelector('.inbox-split').getBoundingClientRect().height>500"),'Inbox fills wide window');
+    win.setSize(900,600);
+    await wait(500);
+    assert.ok(await shell("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'No horizontal overflow at minimum window');
+    await capture('04-compact-inbox');
+    await shell("document.querySelector('.primary-nav button:first-child').click()");
+    assert.ok(await shell("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'No overflow on overview at minimum window');
+    await capture('05-compact-overview');
+    // Browser mode without native bridge, no third-party service loaded.
+    const narrow=new BrowserWindow({width:430,height:760,show:false,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true}});
+    await narrow.loadFile(join(__dirname,'../dist/index.html'));
+    await wait(500);
+    assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('.shell').scrollWidth<=document.querySelector('.shell').clientWidth+2"),'No horizontal overflow in narrow browser');
+    await capture('06-narrow-browser',narrow);
+    narrow.destroy();
+    console.log('Electron smoke passed: nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, Inbox and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });

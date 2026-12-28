@@ -6,6 +6,9 @@ const services = Object.freeze({
   Discord: { url: 'https://discord.com/app', hosts: ['discord.com'] },
   WhatsApp: { url: 'https://web.whatsapp.com/', hosts: ['web.whatsapp.com'] },
   VK: { url: 'https://vk.com/im', hosts: ['vk.com', 'vk.ru', 'id.vk.com', 'id.vk.ru'] },
+  'Яндекс': { url: 'https://ya.ru/', hosts: ['ya.ru','yandex.ru','www.yandex.ru','passport.yandex.ru'] },
+  Spotify: { url: 'https://open.spotify.com/', hosts: ['open.spotify.com','accounts.spotify.com'] },
+  'Яндекс Музыка': { url: 'https://music.yandex.ru/', hosts: ['music.yandex.ru','passport.yandex.ru','passport.yandex.com'] },
   'Яндекс Почта': { url: 'https://mail.yandex.ru/', hosts: ['mail.yandex.ru', 'mail.yandex.com', 'passport.yandex.ru', 'passport.yandex.com'] },
 });
 function isService(value) { return typeof value === 'string' && Object.hasOwn(services, value); }

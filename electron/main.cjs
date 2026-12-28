@@ -95,7 +95,7 @@ function hide() {
 function originOf(url) { try{return new URL(url).origin;}catch{return '';} }
 function snapshot(entry) {
   const wc = entry.view.webContents;
-  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread};
+  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread, audible: wc.isCurrentlyAudible()};
 }
 function publish(entry) {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && views.has(entry.key))
@@ -135,6 +135,11 @@ function getOrCreate(service, space) {
   wc.setWindowOpenHandler(({url}) => {
     if (allowedURL(service, url)) { void wc.loadURL(url).catch(() => {}); }
     return {action:'deny'};
+  });
+  wc.on('context-menu', (_event, params) => {
+    let target;
+    try {const u=new URL(params.linkURL);if(u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443'))target=u.href;} catch {}
+    if(target) Menu.buildFromTemplate([{label:'Открыть ссылку во внешнем браузере',click:()=>void shell.openExternal(target).catch(()=>{})}]).popup({window});
   });
   wc.on('will-attach-webview', event => event.preventDefault());
   wc.on('did-start-loading', () => { entry.error = null; entry.unread = null; publish(entry); });

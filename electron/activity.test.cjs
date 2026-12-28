@@ -37,3 +37,13 @@ test('automatic eviction is opt-in and protects active, loading and audio views'
     assert.equal(shouldUnload({...base,...flags}),false);
   assert.equal(shouldUnload({...base,mode:'Balanced',now:900000}),true);
 });
+
+test('search and music have allowlisted origins but no unread adapter',()=>{
+  for(const [service,url] of [['Яндекс','https://ya.ru/'],['Spotify','https://open.spotify.com/'],['Яндекс Музыка','https://music.yandex.ru/']]){
+    assert.equal(allowedURL(service,url),true);
+    assert.equal(contentURL(service,url),false);
+    assert.equal(parseTitle(service,'(5) '+service),null);
+    assert.equal(allowedURL(service,'https://evil.example/'),false);
+  }
+  assert.equal(allowedURL('Spotify','https://accounts.spotify.com/login'),true);
+});
