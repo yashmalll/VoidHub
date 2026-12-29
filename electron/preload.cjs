@@ -26,11 +26,16 @@ contextBridge.exposeInMainWorld('voidDesktop', {
   agentAck: (agent,id) => ipcRenderer.invoke('void:agent-ack',agent,id),
   agentStop: (agent,id) => ipcRenderer.invoke('void:agent-stop',agent,id),
   overlayToggle: () => ipcRenderer.invoke('void:overlay-toggle'),
-  overlayShortcut: enabled => ipcRenderer.invoke('void:overlay-shortcut',enabled),
+  overlayShortcut: (enabled,key) => ipcRenderer.invoke('void:overlay-shortcut',enabled,key),
   onAgentEvent: callback => {
     const listener=(_event,payload)=>callback(payload);
     ipcRenderer.on('void:agent-event',listener);
     return ()=>ipcRenderer.removeListener('void:agent-event',listener);
+  },
+  onQuickLauncher: callback => {
+    const listener=()=>callback();
+    ipcRenderer.on('void:quick-launcher',listener);
+    return ()=>ipcRenderer.removeListener('void:quick-launcher',listener);
   },
   onServiceState: callback => {
     const listener = (_event, payload) => callback(payload);

@@ -9,7 +9,7 @@ export type Notice = {id:string;service:ServiceName;space:string;count:number;at
 export type AgentId='codex'|'agy';
 export type AgentStatus={agent:AgentId;cwd:string|null;binarySelected:boolean;installed:boolean;ptyAvailable:boolean;running:boolean;stopping:boolean;id:number|null;exitCode:number|null};
 export type AgentEvent=({type:'state'}&AgentStatus)|{type:'data';agent:AgentId;id:number;data:string};
-export type OverlayState={active:boolean;shortcut:boolean};
+export type OverlayState={active:boolean;shortcut:boolean;key:string};
 export type Metrics = {processes:number;memoryMB:number;cpu:number;loaded:ServiceState[];notices:Notice[];trayAvailable:boolean;agentProcesses:number;overlay:OverlayState};
 export type DesktopPreferences = {mode:'Eco'|'Balanced'|'Performance';autoUnload:boolean;notifications:boolean;closeToTray:boolean;pinned:SessionRef[];domIndicators:boolean};
 interface DesktopAPI {
@@ -38,7 +38,8 @@ interface DesktopAPI {
   agentStop(agent:AgentId,id:number):Promise<boolean>;
   onAgentEvent(callback:(event:AgentEvent)=>void):()=>void;
   overlayToggle():Promise<OverlayState>;
-  overlayShortcut(enabled:boolean):Promise<OverlayState>;
+  overlayShortcut(enabled:boolean,key?:string):Promise<OverlayState>;
+  onQuickLauncher(callback:()=>void):()=>void;
   onServiceState(callback:(state:ServiceState)=>void):()=>void;
 }
 declare global { interface Window {voidDesktop?:DesktopAPI} }

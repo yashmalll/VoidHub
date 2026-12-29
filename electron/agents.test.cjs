@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {dimensions,resolveExecutable,selectedExecutable,createAgents}=require('./agents.cjs');
-const {overlayBounds}=require('./overlay.cjs');
+const {overlayBounds,validOverlayKey,OVERLAY_KEYS}=require('./overlay.cjs');
 test('CLI validates fixed commands and terminal geometry',()=>{
   assert.deepEqual(dimensions(80,24),{cols:80,rows:24});
   for(const size of [[1,24],[80,251],[NaN,24],[501,24]])assert.throws(()=>dimensions(...size));
@@ -58,3 +58,5 @@ test('overlay fits work area and preserves monitor offsets',()=>{
   assert.deepEqual(overlayBounds({x:1920,y:30,width:1920,height:1050}),{x:2320,y:175,width:1120,height:760});
   assert.deepEqual(overlayBounds({x:-800,y:0,width:800,height:500}),{x:-800,y:0,width:800,height:500});
 });
+
+test('overlay shortcut is limited to the supported combinations',()=>{assert.equal(OVERLAY_KEYS.length,3);for(const key of OVERLAY_KEYS)assert.equal(validOverlayKey(key),true);assert.equal(validOverlayKey('Alt+F4'),false);assert.equal(validOverlayKey(null),false);});

@@ -143,10 +143,63 @@ app.whenReady().then(async()=>{
     assert.equal(viewResult.remaining,0);
     // Actual navigation entry point, with a second isolated fixture in the default space.
     session.fromPartition(sessionKey('VK','Личное')).protocol.handle('https', () => new Response('<title>(14) ВКонтакте</title><p>Offline VK</p>', {headers:{'Content-Type':'text/html; charset=utf-8'}}));
+    session.fromPartition(sessionKey('VK','Работа')).protocol.handle('https', () => new Response('<title>(8) ВКонтакте</title><p>Offline VK Work</p>', {headers:{'Content-Type':'text/html; charset=utf-8'}}));
     await shell("document.querySelector('.rail-service[title^=VK]').click()");
     await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='VK'&&s.space==='Личное'&&s.unread===14));
     await until(async()=> await shell("Array.from(document.querySelectorAll('.rail-service')).find(x=>x.title.startsWith('VK'))?.querySelector('.counter')?.textContent==='14'"));
     assert.equal(await shell("document.querySelector('.rail-service').title.startsWith('VK')"),true);
+    const vk=webContents.getAllWebContents().find(w=>w.session===session.fromPartition(sessionKey('VK','Личное')));
+    assert.ok(vk);
+    const queryLauncher=async query=>{
+      await until(async()=>await shell("!!document.querySelector('.launcher-search input')"));
+      await shell("(()=>{const el=document.querySelector('.launcher-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+JSON.stringify(query)+");el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    };
+    const closeLauncher=()=>shell("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
+    // Open from a focused native page; it must never cover the shell dialog.
+    vk.focus();vk.sendInputEvent({type:'keyDown',keyCode:'K',modifiers:['control','shift']});vk.sendInputEvent({type:'keyUp',keyCode:'K',modifiers:['control','shift']});
+    await until(async()=>await shell("!!document.querySelector('.launcher')&&document.activeElement?.matches('.launcher-search input')"));
+    assert.equal((await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='VK').state,'Background');
+    await queryLauncher('вк личное');
+    await until(async()=>await shell("document.querySelectorAll('.launcher-result').length===1&&document.querySelector('.launcher-result')?.textContent.includes('VK')"));
+    await closeLauncher();
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='VK')?.state==='Active');
+    // Search across spaces, use arrow navigation and select the already intercepted fixture.
+    await shell("document.querySelector('.quick-toolbar').click()");
+    await until(async()=>await shell("document.querySelectorAll('.launcher-result').length>5"));
+    await capture('15-launcher');
+    await queryLauncher('vk');
+    await until(async()=>await shell("document.querySelectorAll('.launcher-result').length===2"));
+    await shell("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))");
+    await until(async()=>await shell("document.querySelector('[aria-selected=true].launcher-result')?.textContent.includes('Работа')"));
+    await shell("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}))");
+    await until(async()=>await shell("document.querySelector('[aria-selected=true].launcher-result')?.textContent.includes('Личное')"));
+    await shell("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    await until(async()=>await shell("!document.querySelector('.launcher')&&!!document.querySelector('.native-main')"));
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='VK'&&s.space==='Личное'&&s.state==='Active'));
+    // Explicitly opt in to restoring only the last visible service.
+    await shell("document.querySelector('[data-nav=Settings]').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Стартовый экран\"]')"));
+    await shell("Array.from(document.querySelectorAll('[aria-label=\"Стартовый экран\"] button')).find(b=>b.textContent==='Последний сервис').click()");
+    await until(async()=>await shell("localStorage.getItem('void-startup-mode')===JSON.stringify('Последний сервис')"));
+    await win.webContents.reload();
+    await until(async()=>await shell("!!document.querySelector('.native-main')").catch(()=>false));
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='VK')?.state==='Active');
+    // Hidden last services are not reopened even in restore mode.
+    await shell("localStorage.setItem('void-service-visibility',JSON.stringify([{space:'Личное',hidden:['VK']}]))");
+    await win.webContents.reload();
+    await until(async()=>await shell("!!document.querySelector('[data-nav=Overview][aria-current=page]')").catch(()=>false));
+    assert.equal((await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='VK').state,'Background');
+    await shell("localStorage.setItem('void-service-visibility','[]');localStorage.setItem('void-startup-mode',JSON.stringify('Последний раздел'));localStorage.setItem('void-last-section',JSON.stringify('Catalog'))");
+    await win.webContents.reload();
+    await until(async()=>await shell("!!document.querySelector('[data-nav=Catalog][aria-current=page]')").catch(()=>false));
+    await shell("document.querySelector('[data-nav=Settings]').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Стартовый экран\"]')"));
+    await shell("Array.from(document.querySelectorAll('[aria-label=\"Стартовый экран\"] button')).find(b=>b.textContent==='Обзор').click()");
+    await shell("(()=>{const el=document.querySelector('[aria-label=\"Сочетание оверлея\"]');el.value='CommandOrControl+Alt+Space';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).overlay.key==='CommandOrControl+Alt+Space');
+    assert.equal((await shell("window.voidDesktop.metrics()")).overlay.shortcut,false,'Changing disabled hotkey does not register it');
+    await shell("document.querySelector('.rail-service[aria-label=VK]').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='VK')?.state==='Active');
     // Three additional services are direct WebContentsView entry points, not unread sources.
     for(const [service,domain] of [['Spotify','open.spotify.com'],['Яндекс Музыка','music.yandex.ru'],['Яндекс','ya.ru']]){
       session.fromPartition(sessionKey(service,'Личное')).protocol.handle('https', () => new Response('<title>(42) '+service+'</title><p>Offline fixture</p>'+(service==='Яндекс'?'<a id="fixture-link" href="https://ya.ru/search/?text=fixture">Test result</a>':''),{headers:{'Content-Type':'text/html; charset=utf-8'}}));
@@ -170,6 +223,8 @@ app.whenReady().then(async()=>{
     assert.equal(await shell("(async()=>{try{await window.voidDesktop.navigate('Яндекс','Личное','invalid');return false}catch{return true}})()"),true);
     await shell("document.querySelector('[aria-label=\"Закрепить сессию\"]').click()");
     await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.find(s=>s.service==='Яндекс')?.pinned===true);
+    await shell("document.querySelector('[data-nav=Overview]').click()");
+    await until(async()=>await shell("document.querySelector('.pinned-entry')?.textContent.includes('Яндекс')"));
     await shell("document.querySelector('[data-nav=Catalog]').click()");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Показывать сервис Spotify\"]')"));
     await capture('09-catalog');
@@ -193,6 +248,10 @@ app.whenReady().then(async()=>{
     await shell("document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
     await until(async()=>!(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')")));
     assert.equal(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')"),false);
+    await shell("document.querySelector('.quick-toolbar').click()");
+    await queryLauncher('spotify');
+    await until(async()=>await shell("document.querySelector('.launcher-list')?.textContent.includes('Ничего не найдено')"));
+    await closeLauncher();
     await win.webContents.reload();
     await until(async()=>await shell("document.querySelector('.shell')?.classList.contains('solid')"));
     assert.equal(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')"),false);
@@ -282,8 +341,16 @@ app.whenReady().then(async()=>{
     await wait(500);
     assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('.shell').scrollWidth<=document.querySelector('.shell').clientWidth+2"),'No horizontal overflow in narrow browser');
     await capture('06-narrow-browser',narrow);
+    await narrow.webContents.executeJavaScript("document.querySelector('.quick-toolbar').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('.launcher')"));
+    assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('.launcher').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()"),'Launcher fits narrow browser');
+    await capture('16-narrow-launcher',narrow);
+    await narrow.webContents.executeJavaScript("(()=>{const el=document.querySelector('.launcher-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Настройки');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await until(async()=>await narrow.webContents.executeJavaScript("document.querySelectorAll('.launcher-result').length===1"));
+    await narrow.webContents.executeJavaScript("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+    await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('[aria-label=\"Стартовый экран\"]')&&!document.querySelector('.launcher')"));
     narrow.destroy();
-    console.log('Electron smoke passed: local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
+    console.log('Electron smoke passed: quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });

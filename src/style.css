@@ -318,3 +318,27 @@ select { background:var(--panel);border:1px solid var(--line);border-radius:var(
   .sidebar-footer{padding-top:11px}
   .sidebar-manage{margin-top:5px}
 }
+
+/* Quick switcher: one keyboard-first dialog. No remote search or account data. */
+.launcher-backdrop { align-items:start;padding-top:min(12vh,100px) }
+.launcher { width:min(580px,calc(100% - 24px));padding:0;gap:0;overflow:hidden;box-shadow:0 12px 45px #0008 }
+.launcher-search { display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);color:var(--accent-text) }
+.launcher-search input { background:transparent!important;border:0!important;box-shadow:none!important;min-width:0;flex:1;padding:2px 0;font-size:15px;color:var(--text);outline:none }
+.launcher-search input:focus-visible { outline:none }
+.launcher-list { max-height:min(53vh,450px);overflow:auto;padding:5px;scrollbar-width:thin;scrollbar-color:#45434f transparent }
+.launcher-result { display:flex;align-items:center;width:100%;gap:10px;text-align:left;padding:8px 10px;border-radius:var(--radius);min-height:44px;color:var(--muted) }
+.launcher-result.selected { background:var(--selection);color:var(--accent-text);box-shadow:inset 2px 0 var(--accent) }
+.launch-icon { display:grid;place-items:center;flex:none;width:30px }
+.launch-text { min-width:0;flex:1;color:var(--text) }
+.launch-text strong,.launch-text small { display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
+.launch-text strong { font-weight:550;font-size:13px }
+.launch-detail { font-size:11px;color:var(--subtle);flex:none }
+.launch-pin { flex:none;color:var(--accent-text) }
+.launcher-footer { display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--line);padding:10px 12px;color:var(--subtle);font-size:10px }
+.launcher-footer>span { display:flex;align-items:center;gap:5px }
+.launcher-footer kbd { margin-left:0 }
+.pinned-entry>svg:last-child { color:var(--accent-text) }
+.settings-hint { color:var(--muted);font-size:11.5px;justify-content:flex-start }
+.startup-setting { flex-wrap:wrap }
+@media(max-width:1020px) { .quick-open kbd{display:none}.launch-detail{max-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} }
+@media(max-width:480px) { .launcher-backdrop{padding-top:6vh}.launcher-footer>span:first-child{display:none}.launch-detail{display:none}.launcher-search input{font-size:13px}.mode-label{display:none} }

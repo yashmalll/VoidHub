@@ -6,7 +6,8 @@ const { services, isService, validateSpace, sessionKey, allowedURL, navigationTa
 const { contentURL, parseTitle, supportsUnread, shouldUnload, increased } = require('./activity.cjs');
 const {probeCode,canAcceptProbe}=require('./inbox-adapter.cjs');
 const {createAgents}=require('./agents.cjs');
-const {ACCELERATOR,overlayBounds}=require('./overlay.cjs');
+const {ACCELERATOR,validOverlayKey,overlayBounds}=require('./overlay.cjs');
+const {quickShortcut}=require('./shortcut.cjs');
 const rendererPath = join(__dirname, '../dist/index.html');
 const rendererURL = pathToFileURL(rendererPath).href;
 let window = null;
@@ -20,7 +21,7 @@ let pinnedKeys = new Set();
 const notices = [];
 const notificationObjects = new Set();
 let noticeSequence=0;
-let overlayActive=false, overlayShortcut=false, normalPlacement=null;
+let overlayActive=false, overlayShortcut=false, overlayKey=ACCELERATOR, normalPlacement=null;
 const sendAgentEvent=payload=>{
   if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed()&&window.webContents.getURL()===rendererURL)
     window.webContents.send('void:agent-event',payload);
@@ -32,7 +33,7 @@ const agents=createAgents({emit:sendAgentEvent,chooseDirectory:async cwd=>{
   const result=await dialog.showOpenDialog(window,{title:'Исполняемый файл '+agent,defaultPath:current||app.getPath('home'),properties:['openFile'],...(process.platform==='win32'?{filters:[{name:'Исполняемый файл',extensions:['exe']}]}:{})});
   return result.canceled?null:result.filePaths[0];
 }});
-function overlayState(){return {active:overlayActive,shortcut:overlayShortcut};}
+function overlayState(){return {active:overlayActive,shortcut:overlayShortcut,key:overlayKey};}
 function leaveOverlay(keepVisible=false){
   if(!overlayActive||!window||window.isDestroyed())return overlayState();
   overlayActive=false;window.setAlwaysOnTop(false);
@@ -53,9 +54,11 @@ function toggleOverlay(){
   window.setAlwaysOnTop(true,'floating');overlayActive=true;
   window.show();window.focus();return overlayState();
 }
-function configureOverlayShortcut(enabled){
-  if(!enabled){if(overlayShortcut)globalShortcut.unregister(ACCELERATOR);overlayShortcut=false;}
-  else if(!overlayShortcut){try{overlayShortcut=globalShortcut.register(ACCELERATOR,()=>{try{toggleOverlay()}catch(error){console.warn('Overlay unavailable:',error.message);}});}catch{overlayShortcut=false;}}
+function configureOverlayShortcut(enabled,key=ACCELERATOR){
+  if(!validOverlayKey(key))throw new Error('Unsupported overlay shortcut');
+  if(overlayShortcut&&(!enabled||key!==overlayKey)){globalShortcut.unregister(overlayKey);overlayShortcut=false;}
+  overlayKey=key;
+  if(enabled&&!overlayShortcut){try{overlayShortcut=globalShortcut.register(overlayKey,()=>{try{toggleOverlay()}catch(error){console.warn('Overlay unavailable:',error.message);}});}catch{overlayShortcut=false;}}
   return overlayState();
 }
 
@@ -171,6 +174,17 @@ function hide() {
   if (view && window && !window.isDestroyed()) { window.contentView.removeChildView(view.view); view.lastUsed = Date.now(); }
   visibleKey = null;
 }
+function bindQuickLauncher(wc,entry=null){
+  wc.on('before-input-event',(event,input)=>{
+    if(!quickShortcut(input)||entry&&visibleKey!==entry.key)return;
+    event.preventDefault();
+    if(input.isAutoRepeat||!window||window.isDestroyed()||window.webContents.getURL()!==rendererURL)return;
+    // Remove the native child first so it cannot cover the renderer dialog.
+    if(visibleKey!==null)hide();
+    if(entry)window.webContents.focus();
+    window.webContents.send('void:quick-launcher');
+  });
+}
 function originOf(url) { try{return new URL(url).origin;}catch{return '';} }
 function snapshot(entry) {
   const wc = entry.view.webContents;
@@ -199,7 +213,7 @@ function configureSession(key) {
 function getOrCreate(service, space) {
   const key = sessionKey(service, space);
   if (views.has(key)) {const existing=views.get(key);if(!existing.view.webContents.isDestroyed())return existing;unload(key);}
-  if (views.size >= MAX_LOADED) throw new Error('Лимит 12 сессий. Выгрузите фоновую страницу в Void Engine.');
+  if (views.size >= MAX_LOADED) throw new Error('Лимит 12 сессий. Выгрузите фоновую страницу в разделе «Ресурсы».');
   configureSession(key);
   const view = new WebContentsView({webPreferences: {
     partition: key, nodeIntegration: false, contextIsolation: true, sandbox: true,
@@ -209,6 +223,7 @@ function getOrCreate(service, space) {
   const wc = view.webContents;
   const entry = {key, service, space, view, error: null, blocked:false, unread:null, indicatorSource:'none', indicatorChecked:null, generation:0, pendingProbe:null, lastProbe:0, lastNotified:0, lastUsed: Date.now()};
   views.set(key, entry);
+  bindQuickLauncher(wc,entry);
   wc.on('will-navigate', details => { if (!allowedURL(service, details.url)) {details.preventDefault();entry.blocked=true;publish(entry);} });
   wc.on('will-redirect', details => { if (details.isMainFrame && !allowedURL(service, details.url)) {details.preventDefault();entry.blocked=true;publish(entry);} });
   wc.setWindowOpenHandler(({url}) => {
@@ -250,6 +265,7 @@ function open(service, space, rect) {
   }
   entry.lastUsed = Date.now();
   applyBounds(entry, rect);
+  if(window.isFocused())entry.view.webContents.focus();
   publish(entry);
   return snapshot(entry);
 }
@@ -300,7 +316,7 @@ handle('agent-resize',(agent,id,cols,rows)=>agents.resize(agent,id,cols,rows));
 handle('agent-ack',(agent,id)=>agents.ack(agent,id));
 handle('agent-stop',(agent,id)=>agents.stop(agent,id));
 handle('overlay-toggle',toggleOverlay);
-handle('overlay-shortcut',enabled=>{if(typeof enabled!=='boolean')throw new Error('Invalid shortcut preference');return configureOverlayShortcut(enabled);});
+handle('overlay-shortcut',(enabled,key)=>{if(typeof enabled!=='boolean')throw new Error('Invalid shortcut preference');return configureOverlayShortcut(enabled,key);});
 function diagnosticData(){
   return {version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron,agentProcesses:agents.runningCount(),overlay:overlayState(),mode:preferences.mode,domIndicators:preferences.domIndicators,loaded:[...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(e=>({service:e.service,loading:e.view.webContents.isLoading(),error:!!e.error,blocked:e.blocked,indicator:e.indicatorSource,pinned:pinnedKeys.has(e.key)}))};
 }
@@ -319,6 +335,7 @@ function createWindow() {
     title: 'Void Hub — Nebula', autoHideMenuBar: true,
     webPreferences: {preload: join(__dirname, 'preload.cjs'), nodeIntegration:false, contextIsolation:true, sandbox:true, webSecurity:true, webviewTag:false}
   });
+  bindQuickLauncher(window.webContents);
   window.webContents.on('will-navigate', details => { if (details.url !== rendererURL) details.preventDefault(); });
   window.webContents.on('will-redirect', details => { if (details.url !== rendererURL) details.preventDefault(); });
   window.webContents.setWindowOpenHandler(() => ({action:'deny'}));
