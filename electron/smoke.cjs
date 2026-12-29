@@ -147,7 +147,11 @@ app.whenReady().then(async()=>{
     assert.equal((await shell("window.voidDesktop.metrics()")).loaded[0].service,'Яндекс');
     assert.equal((await shell("window.voidDesktop.metrics()")).loaded[0].pinned,true);
     await shell("window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))");
-    await until(async()=>await shell("!!document.querySelector('.message-open')&&document.activeElement?.id==='search'"));
+    await until(async()=>await shell("!!document.querySelector('.activity-inbox-row')&&document.activeElement?.id==='search'"));
+    await capture('10-live-inbox');
+    assert.equal(await shell("Array.from(document.querySelectorAll('.activity-inbox-row')).some(r=>r.textContent.includes('Яндекс Музыка'))"),false);
+    await shell("document.querySelector('[aria-label=\"Режим Inbox\"] button:last-child').click()");
+    await until(async()=>await shell("!!document.querySelector('.message-open')"));
     await shell("document.querySelector('.message-open').click()");
     await until(async()=>!!(await shell("document.querySelector('.reading-content h2')?.textContent")));
     await capture('03-inbox');
@@ -159,6 +163,54 @@ app.whenReady().then(async()=>{
     await shell("document.querySelector('.primary-nav button:first-child').click()");
     assert.ok(await shell("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'No overflow on overview at minimum window');
     await capture('05-compact-overview');
+    win.setSize(1360,900);
+    await shell("document.querySelector('[data-nav=Settings]').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Экспериментальные индикаторы DOM\"]')"));
+    await shell("document.querySelector('[aria-label=\"Экспериментальные индикаторы DOM\"]').click()");
+    await until(async()=> (await shell("window.voidDesktop.diagnostics()")).domIndicators===true);
+    let failOnce=true;
+    const gmailSession=session.fromPartition(sessionKey('Gmail','Личное'));
+    gmailSession.protocol.handle('https', request=>{
+      if(new URL(request.url).pathname==='/fail'&&failOnce){failOnce=false;return new Response('Temporary failure',{status:503,headers:{'Content-Type':'text/html'}});}
+      return new Response('<title>Inbox - Gmail</title><a href="#inbox" id="inbox-label" aria-label="Inbox, 0 unread">Inbox</a><a href="https://blocked.invalid/" id="blocked-link">External</a><a href="https://mail.google.com/fail" id="fail-link">Failure</a>',{headers:{'Content-Type':'text/html; charset=utf-8'}});
+    });
+    await shell("document.querySelector('.rail-service[aria-label=Gmail]').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='Gmail'&&s.indicatorSource==='dom'&&s.unread===0));
+    const gmail=webContents.getAllWebContents().find(w=>w.session===gmailSession);
+    assert.ok(gmail);
+    let beforeNotices=(await shell("window.voidDesktop.metrics()")).notices.length;
+    await gmail.executeJavaScript("document.getElementById('inbox-label').setAttribute('aria-label','Inbox, 5 unread')");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='Gmail'&&s.indicatorSource==='dom'&&s.unread===5));
+    assert.equal((await shell("window.voidDesktop.metrics()")).notices.length,beforeNotices+1);
+    await gmail.executeJavaScript("document.title='Inbox (7) - Gmail'");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='Gmail'&&s.indicatorSource==='title'&&s.unread===7));
+    assert.equal((await shell("window.voidDesktop.metrics()")).notices.length,beforeNotices+1,'Changing indicator source is not a new event');
+    await gmail.executeJavaScript("document.getElementById('blocked-link').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='Gmail'&&s.blocked));
+    assert.equal(new URL(gmail.getURL()).hostname,'mail.google.com');
+    await until(async()=>await shell("!!document.querySelector('.blocked-notice')"));
+    const diagnostics=await shell("window.voidDesktop.diagnostics()");
+    assert.ok(diagnostics.loaded.some(s=>s.service==='Gmail'&&s.blocked));
+    assert.ok(!JSON.stringify(diagnostics).includes('Личное')&&!JSON.stringify(diagnostics).includes('https://'));
+    // Simulate renderer termination of this offline fixture, then retry from the actual toolbar.
+    gmail.forcefullyCrashRenderer();
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='Gmail'&&s.error));
+    await until(async()=>await shell("!!document.querySelector('.live-error button')"));
+    await shell("document.querySelector('.live-error button').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='Gmail'&&!s.error&&s.indicatorSource==='dom'&&s.unread===0));
+    // Real Inbox is searchable and opens the corresponding isolated profile.
+    await shell("document.querySelector('[data-nav=Inbox]').click()");
+    await shell("document.querySelector('[aria-label=\"Режим Inbox\"] button:first-child').click()");
+    await until(async()=>await shell("!!document.querySelector('.activity-inbox-row')"));
+    await capture('11-activity-inbox');
+    await shell("document.querySelector('[data-nav=Pulse]').click()");
+    await shell("Array.from(document.querySelectorAll('.page-actions button')).find(b=>b.textContent.includes('Очистить')).click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).notices.length===0);
+    // Corrupt local settings; renderer must fall back individually and keep opening.
+    await shell("localStorage.setItem('void-spaces','{}');localStorage.setItem('void-service-visibility','[null,3]');localStorage.setItem('void-pinned-sessions','[null]');localStorage.setItem('void-accent','123');localStorage.setItem('void-recent-services','\"broken\"')");
+    await win.webContents.reload();
+    await until(async()=>await shell("!!document.querySelector('.shell')&&Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Личное')"));
+    assert.ok(await shell("document.querySelector('.shell').style.getPropertyValue('--accent').startsWith('#')"));
     // Browser mode without native bridge, no third-party service loaded.
     const narrow=new BrowserWindow({width:430,height:760,show:false,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true}});
     await narrow.loadFile(join(__dirname,'../dist/index.html'));
@@ -166,7 +218,7 @@ app.whenReady().then(async()=>{
     assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('.shell').scrollWidth<=document.querySelector('.shell').clientWidth+2"),'No horizontal overflow in narrow browser');
     await capture('06-narrow-browser',narrow);
     narrow.destroy();
-    console.log('Electron smoke passed: nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, Inbox and compact layout.');
+    console.log('Electron smoke passed: nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });

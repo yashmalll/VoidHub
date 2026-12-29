@@ -3,6 +3,8 @@ import {createRoot} from 'react-dom/client';
 import {Activity,ArrowUpRight,Bell,Check,ChevronRight,Folder,Grid2X2,Inbox,Layers,LayoutGrid,Menu,Minimize2,Orbit,Pin,Plus,RefreshCw,Search,Settings, X} from 'lucide-react';
 import {desktop,LiveService,DesktopResources,type DesktopPreferences,type Metrics,type ServiceName,type SessionRef} from './desktop';
 import {communication,media,utilities,services,seed,urls,type Message} from './data';
+import {readLocal} from './storage';
+import {ActivityInbox,type InboxRow} from './activity-inbox';
 import {InboxView} from './inbox';
 import {CheckMark,PageTitle,Section,Segmented,ServiceIcon,Toggle} from './ui';
 import './style.css';
@@ -18,7 +20,6 @@ const navigation=[
   {id:'Settings',label:'Настройки',icon:Settings},
 ] as const;
 const isService=(v:View):v is ServiceName=>services.includes(v as ServiceName);
-const readLocal=<T,>(key:string,initial:T):T=>{try{return JSON.parse(localStorage.getItem('void-'+key)||'null')??initial}catch{return initial}};
 function useSaved<T>(key:string,initial:T){
   const [value,setValue]=useState<T>(()=>readLocal(key,initial));
   useEffect(()=>{try{localStorage.setItem('void-'+key,JSON.stringify(value))}catch{}},[key,value]);
@@ -48,6 +49,8 @@ function App(){
   const [autoUnload,setAutoUnload]=useSaved('auto-unload',false);
   const [notifications,setNotifications]=useSaved('native-notifications',true);
   const [closeToTray,setCloseToTray]=useSaved('close-to-tray',false);
+  const [domIndicators,setDomIndicators]=useSaved('dom-indicators',false);
+  const [inboxMode,setInboxMode]=useSaved('inbox-mode','Активность');
   const [metrics,setMetrics]=useState<Metrics|null>(null);
   const [menu,setMenu]=useState(false),[modal,setModal]=useState(false),[newSpace,setNewSpace]=useState('');
   const [toast,setToast]=useState(''),[searchFocus,setSearchFocus]=useState(0);
@@ -70,6 +73,7 @@ function App(){
   const scopedSessions=(metrics?.loaded??[]).filter(s=>activeSpace===ALL||s.space===activeSpace);
   const scopedNotices=(metrics?.notices??[]).filter(n=>activeSpace===ALL||n.space===activeSpace);
   const useLive=!!desktop&&live&&isService(view);
+  const inboxRows:InboxRow[]=(activeSpace===ALL?spaces:[activeSpace]).flatMap(target=>communication.filter(service=>visibleIn(service,target)||scopedSessions.some(s=>s.service===service&&s.space===target)).map(service=>({service,space:target,state:scopedSessions.find(s=>s.service===service&&s.space===target)})));
   const count=(service:ServiceName):number|null=>{
     if(!communication.includes(service))return null;
     if(!desktop)return scoped.filter(m=>m.service===service&&m.unread).length;
@@ -83,7 +87,7 @@ function App(){
   const rgb=effectiveAccent.slice(1).match(/../g)!.map(x=>parseInt(x,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
   const accentInk=rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722>.179?'#14131a':'#ffffff';
 
-  useEffect(()=>{if(!desktop)return;void desktop.preferences({mode:realMode,autoUnload,notifications,closeToTray,pinned:pins}).catch(()=>{})},[realMode,autoUnload,notifications,closeToTray,pins]);
+  useEffect(()=>{if(!desktop)return;void desktop.preferences({mode:realMode,autoUnload,notifications,closeToTray,pinned:pins,domIndicators}).catch(()=>{})},[realMode,autoUnload,notifications,closeToTray,pins,domIndicators]);
   useEffect(()=>{
     const api=desktop;if(!api)return;
     let active=true,busy=false;
@@ -119,7 +123,7 @@ function App(){
   const known=sortedCommunication.map(count).filter((n):n is number=>n!==null);
   const displayTitle=isService(view)?view:navigation.find(n=>n.id===view)?.label;
   const railService=(s:ServiceName)=><button key={s} className={'rail-service '+(view===s?'active':'')} aria-label={s} title={s+(communication.includes(s)?' · индикатор '+(count(s)??'недоступен'):'')} onClick={()=>go(s)} aria-current={view===s?'page':undefined}><ServiceIcon service={s} size={20}/>{(count(s)??0)>0&&<b className="counter">{badgeText(s)}</b>}{scopedSessions.some(x=>x.service===s&&x.audible)&&<i className="playing-dot" title="Воспроизведение"/>}</button>;
-  const noticeRows=(limit?:number)=><div className="panel event-list">{scopedNotices.slice(0,limit).map(n=><button className="activity-event" key={n.id} onClick={()=>go(n.service,n.space)}><ServiceIcon service={n.service}/><span><strong>{n.service}</strong><small>{n.space} · индикатор {n.count}</small></span><time>{new Date(n.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time><ChevronRight size={15}/></button>)}{scopedNotices.length===0&&<div className="empty small-empty"><Bell size={20}/><span>Изменений индикаторов пока нет.</span></div>}</div>;
+  const noticeRows=(limit?:number)=><div className="panel event-list">{scopedNotices.slice(0,limit).map(n=><button className="activity-event" key={n.id} onClick={()=>go(n.service,n.space)}><ServiceIcon service={n.service}/><span><strong>{n.service}</strong><small>{n.space} · индикатор {n.count}</small></span><time>{new Date(n.at).toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit',hour12:false})}</time><ChevronRight size={15}/></button>)}{scopedNotices.length===0&&<div className="empty small-empty"><Bell size={20}/><span>Изменений индикаторов пока нет.</span></div>}</div>;
   const serviceTable=(items:ServiceName[],label:string)=><Section title={label}><div className={'panel service-table '+(items.some(s=>communication.includes(s))?'':'no-indicators')}><div className="table-heading"><span>Сервис</span><span>Состояние</span>{items.some(s=>communication.includes(s))&&<span className="indicator-heading">Индикатор</span>}<span/></div>
     {items.map(s=>{const loaded=scopedSessions.filter(x=>x.service===s),n=count(s);const current=loaded.find(x=>x.state==='Active')??loaded.find(x=>x.audible)??loaded[0];return <button key={s} className="service-table-row" onClick={()=>go(s,current?.space)}><span className="service-name"><ServiceIcon service={s}/><span>{s}<small>{activeSpace===ALL&&desktop&&loaded.length?loaded.length+' сесс.':new URL(urls[s]).hostname}</small></span></span><span className={'service-state '+(current&&!current.error?'connected':'')}>{current?statusText(current):desktop?'Не открыт':'Демо'}</span>{communication.includes(s)&&<span className="numeric">{n??'—'}</span>}<ChevronRight size={16}/></button>})}</div></Section>;
   return <div className={'shell '+(glass?'glass ':'solid ')+(theme==='Monolith'?'monolith ':'nebula ')+(density==='Comfortable'?'comfortable ':'compact ')+(effects?'motion':'no-motion')} style={{'--accent':effectiveAccent,'--accent-ink':accentInk,'--radius':range(radius,0,16,5)+'px','--glass-opacity':range(opacity,45,95,82)/100,'--glass-blur':range(blur,0,30,18)+'px'} as React.CSSProperties}>
@@ -129,7 +133,7 @@ function App(){
       <button className="icon-button rail-settings" title="Настройки" aria-label="Настройки" onClick={()=>go('Settings')}><Settings size={19}/></button>
     </aside>
     <aside className={'sidebar '+(menu?'mobile-open':'')} aria-label="Навигация">
-      <div className="brand"><div><strong>Void Hub</strong><small>Nebula / 0.5.0</small></div><button className="icon-button mobile-close" onClick={()=>setMenu(false)} aria-label="Закрыть меню"><X size={18}/></button></div>
+      <div className="brand"><div><strong>Void Hub</strong><small>Nebula / 0.6.0</small></div><button className="icon-button mobile-close" onClick={()=>setMenu(false)} aria-label="Закрыть меню"><X size={18}/></button></div>
       <button className="search-side" onClick={focusSearch}><Search size={16}/> <span>Поиск в Inbox</span><kbd>Ctrl K</kbd></button>
       <nav className="primary-nav">{navigation.map(({id,label,icon:Icon})=><button className={'nav-item '+(view===id?'active':'')} key={id} data-nav={id} onClick={()=>go(id)} aria-current={view===id?'page':undefined}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{id==='Inbox'&&!desktop&&<b>{scoped.filter(m=>m.unread).length}</b>}{id==='Pulse'&&desktop&&scopedNotices.length>0&&<b>{scopedNotices.length}</b>}</button>)}</nav>
       <div className="nav-heading"><span>Пространства</span><button className="icon-button" title="Добавить пространство" onClick={()=>setModal(true)}><Plus size={16}/></button></div>
@@ -152,7 +156,8 @@ function App(){
         {!services.some(visibleService)&&<div className="panel empty"><Grid2X2 size={23}/><strong>В этом пространстве нет видимых сервисов</strong><button className="secondary" onClick={()=>go('Catalog')}>Настроить сервисы</button></div>}
         {desktop&&<Section title="Последние события" actions={<button className="text-button" onClick={()=>go('Pulse')}>Все события <ChevronRight size={14}/></button>}>{noticeRows(4)}</Section>}
       </>:
-      view==='Pulse'&&desktop?<><PageTitle title="Уведомления" description="Изменения доступных индикаторов за текущий запуск."/>{noticeRows()}<p className="hint">Первое известное значение служит базой. Неизвестный индикатор не считается нулём. Текст сообщений не считывается.</p></>:
+      view==='Pulse'&&desktop?<><PageTitle title="Уведомления" description="Изменения доступных индикаторов за текущий запуск." actions={<button className="secondary" disabled={!metrics?.notices.length} onClick={()=>void desktop?.clearNotices().then(()=>notify('История текущего запуска очищена'))}>Очистить все события</button>}/>{noticeRows()}<p className="hint">Первое известное значение служит базой. Неизвестный индикатор не считается нулём. Текст сообщений не считывается.</p></>:
+      view==='Inbox'&&desktop?<><div className="inbox-mode"><Segmented label="Режим Inbox" options={['Активность','Демо']} value={inboxMode==='Демо'?'Демо':'Активность'} onChange={setInboxMode}/></div>{inboxMode==='Демо'?<InboxView key={view+activeSpace} messages={scoped} onUpdate={setMessages} onNotify={notify} desktopMode searchFocus={searchFocus}/>:<ActivityInbox rows={inboxRows} onOpen={ref=>go(ref.service,ref.space)} searchFocus={searchFocus}/>}</>:
       view==='Inbox'||view==='Pulse'||isService(view)&&communication.includes(view)?<InboxView key={view+activeSpace} messages={scoped} service={isService(view)?view:undefined} unreadOnly={view==='Pulse'} onUpdate={setMessages} onNotify={notify} desktopMode={!!desktop} searchFocus={searchFocus} openWeb={desktop&&isService(view)?()=>setLive(true):undefined}/>:
       isService(view)?<><PageTitle title={view} description="Официальная веб-версия"/><div className="panel external-service"><ServiceIcon service={view} size={28}/><strong>{new URL(urls[view]).hostname}</strong><p className="hint">В браузерном режиме встроенные страницы недоступны.</p><a className="primary" href={urls[view]} target="_blank" rel="noopener noreferrer">Открыть в браузере <ArrowUpRight size={15}/></a></div></>:
       view==='Catalog'?<>
@@ -162,7 +167,7 @@ function App(){
         <p className="hint">Скрытие ярлыка не удаляет данные и не закрывает браузерную сессию. События остаются доступны в Pulse и загруженные страницы в «Ресурсах».</p>
       </>:
       view==='Resources'?<>
-        <PageTitle title="Ресурсы" description="Загруженные страницы и политика работы в фоне."/>
+        <PageTitle title="Ресурсы" description="Загруженные страницы и политика работы в фоне." actions={desktop?<button className="secondary" onClick={()=>void desktop?.copyDiagnostics().then(()=>notify('Диагностика скопирована')).catch(()=>notify('Не удалось скопировать диагностику'))}>Копировать диагностику</button>:undefined}/>
         {desktop?<DesktopResources pins={pins} onPin={togglePin} onOpen={ref=>go(ref.service,ref.space)}/>:<div className="panel empty"><Activity size={23}/><strong>Доступно в приложении Electron</strong><small>В веб-прототипе системные метрики не имитируются.</small></div>}
         <Section title="Режим производительности"><div className="panel settings"><div className="setting"><div><strong>Профиль</strong><small>Eco: 2 минуты · Balanced: 15 минут · Performance: без таймера</small></div><Segmented label="Профиль производительности" options={['Eco','Balanced','Performance']} value={realMode} onChange={setMode}/></div><Toggle label="Автоматическая выгрузка" description="Только незакреплённые фоновые страницы без звука и загрузки. Черновики могут потеряться." value={autoUnload} onChange={setAutoUnload} disabled={!desktop}/></div><p className="hint">Выгруженные сессии не получают события. Профиль авторизации сохраняется.</p></Section>
       </>:
@@ -179,7 +184,7 @@ function App(){
           <Toggle label="Анимации" description="Короткие переходы интерфейса, без фоновых анимаций." value={effects} onChange={setEffects}/>
         </div></Section>
         <Section title="Рабочие пространства" actions={<button className="secondary" onClick={()=>setModal(true)}><Plus size={15}/> Добавить</button>}><div className="panel settings">{spaces.map(s=><div className="setting" key={s}><div className="row"><Folder size={17}/><div><strong>{s}</strong><small>{hiddenSpaces.includes(s)?'Скрыто из навигации':'Отображается в навигации'}</small></div></div><button className="visibility-control" aria-label={'Показывать '+s} aria-pressed={!hiddenSpaces.includes(s)} onClick={()=>toggleSpace(s,hiddenSpaces.includes(s))}><CheckMark active={!hiddenSpaces.includes(s)}/> Показывать</button><button className="text-button" onClick={()=>{chooseSpace(s);go('Overview',s)}}>Открыть <ChevronRight size={14}/></button></div>)}</div><p className="hint">Скрытие не удаляет профиль, переписку и данные; «Все пространства» включает скрытые. <button className="text-button" onClick={()=>go('Catalog')}>Настроить видимые сервисы <ChevronRight size={14}/></button></p></Section>
-        <Section title="Приложение"><div className="panel settings"><Toggle label="Системные уведомления" description="Только рост индикатора, без текста сообщений." value={notifications} onChange={setNotifications} disabled={!desktop}/><Toggle label="Закрывать в трей" description={metrics?.trayAvailable?'Полный выход доступен в меню трея.':'Трей недоступен в текущей среде.'} value={closeToTray} onChange={setCloseToTray} disabled={!metrics?.trayAvailable}/><div className="setting"><div><strong>Демо-данные Inbox</strong><small>Не затрагивает сторонние аккаунты и реальные сессии.</small></div><button className="secondary" onClick={()=>{setMessages(seed);notify('Демо-данные восстановлены')}}>Сбросить</button></div></div></Section>
+        <Section title="Приложение"><div className="panel settings"><Toggle label="Экспериментальные индикаторы DOM" description="Только числовая подпись ссылки Inbox для Gmail и Яндекс Почты, без текста сообщений. Выключено по умолчанию." value={domIndicators} onChange={setDomIndicators} disabled={!desktop}/><Toggle label="Системные уведомления" description="Только рост индикатора, без текста сообщений." value={notifications} onChange={setNotifications} disabled={!desktop}/><Toggle label="Закрывать в трей" description={metrics?.trayAvailable?'Полный выход доступен в меню трея.':'Трей недоступен в текущей среде.'} value={closeToTray} onChange={setCloseToTray} disabled={!metrics?.trayAvailable}/><div className="setting"><div><strong>Демо-данные Inbox</strong><small>Не затрагивает сторонние аккаунты и реальные сессии.</small></div><button className="secondary" onClick={()=>{setMessages(seed);notify('Демо-данные восстановлены')}}>Сбросить</button></div></div></Section>
       </>}
       </div>
     </main>

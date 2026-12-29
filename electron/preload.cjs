@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('voidDesktop', {
   unloadBackground: () => ipcRenderer.invoke('void:unload-background'),
   preferences: value => ipcRenderer.invoke('void:preferences', value),
   minimizeToTray: () => ipcRenderer.invoke('void:minimize-to-tray'),
+  diagnostics: () => ipcRenderer.invoke('void:diagnostics'),
+  copyDiagnostics: () => ipcRenderer.invoke('void:copy-diagnostics'),
+  clearNotices: () => ipcRenderer.invoke('void:clear-notices'),
   metrics: () => ipcRenderer.invoke('void:metrics'),
   onServiceState: callback => {
     const listener = (_event, payload) => callback(payload);

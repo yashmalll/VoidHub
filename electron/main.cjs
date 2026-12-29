@@ -1,9 +1,10 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, Tray, Menu, Notification } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, Tray, Menu, Notification, clipboard } = require('electron');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { services, isService, validateSpace, sessionKey, allowedURL, navigationTarget, clampBounds } = require('./policy.cjs');
-const { contentURL, parseTitle, shouldUnload, increased } = require('./activity.cjs');
+const { contentURL, parseTitle, supportsUnread, shouldUnload, increased } = require('./activity.cjs');
+const {probeCode,canAcceptProbe}=require('./inbox-adapter.cjs');
 const rendererPath = join(__dirname, '../dist/index.html');
 const rendererURL = pathToFileURL(rendererPath).href;
 let window = null;
@@ -12,10 +13,11 @@ const views = new Map();
 const configuredSessions = new Set();
 const MAX_LOADED = 12;
 let tray = null, quitting = false, timer = null;
-let preferences = {mode:'Balanced', autoUnload:false, notifications:true, closeToTray:false};
+let preferences = {mode:'Balanced', autoUnload:false, notifications:true, closeToTray:false,domIndicators:false};
 let pinnedKeys = new Set();
 const notices = [];
 const notificationObjects = new Set();
+let noticeSequence=0;
 
 function showWindow() {
   if (!window || window.isDestroyed()) createWindow();
@@ -36,12 +38,15 @@ function createTray() {
     tray.on('click',showWindow);
   } catch (error) { console.warn('Tray unavailable:', error.message); tray = null; }
 }
-function recordActivity(entry, count) {
-  const previous = entry.unread;
-  if (count === previous) return;
+function recordActivity(entry, count, source='title') {
+  const previous = entry.unread,previousSource=entry.indicatorSource;
+  const nextSource=count===null?'none':source;
+  entry.indicatorChecked=Date.now();
+  if (count === previous&&nextSource===previousSource) return;
   entry.unread = count;
-  if (increased(previous,count)) {
-    const notice = {id:Date.now()+'-'+entry.key+'-'+count, service:entry.service, space:entry.space, count, at:Date.now()};
+  entry.indicatorSource=nextSource;
+  if (previousSource===nextSource&&increased(previous,count)) {
+    const notice = {id:Date.now()+'-'+(++noticeSequence), service:entry.service, space:entry.space, count, at:Date.now()};
     notices.unshift(notice);
     if (notices.length > 50) notices.pop();
     // Never include message content, contact names or login information.
@@ -60,21 +65,49 @@ function recordActivity(entry, count) {
   }
   publish(entry);
 }
+function invalidateIndicator(entry){
+  entry.generation++;
+  entry.unread=null;
+  entry.indicatorSource='none';
+  entry.indicatorChecked=null;
+  entry.lastProbe=0;
+}
 function refreshActivity(entry) {
   const wc = entry.view.webContents;
-  if (wc.isDestroyed() || !views.has(entry.key)) return;
+  if (wc.isDestroyed() || views.get(entry.key)!==entry) return;
+  if (!supportsUnread(entry.service))return;
   if (wc.isLoadingMainFrame() || entry.error || !contentURL(entry.service,wc.getURL())) {
     recordActivity(entry,null);
     return;
   }
-  recordActivity(entry,parseTitle(entry.service,wc.getTitle()));
+  const titleCount=parseTitle(entry.service,wc.getTitle());
+  if(titleCount!==null){recordActivity(entry,titleCount,'title');return;}
+  const code=preferences.domIndicators?probeCode(entry.service):null;
+  if(!code){recordActivity(entry,null);return;}
+  if(entry.indicatorSource!=='dom')recordActivity(entry,null);
+  if(entry.pendingProbe||Date.now()-entry.lastProbe<4000)return;
+  entry.lastProbe=Date.now();
+  const generation=entry.generation,expected=wc.getURL();
+  const marker={expired:false};entry.pendingProbe=marker;
+  const valid=()=>!wc.isDestroyed()&&views.get(entry.key)===entry&&!entry.error&&canAcceptProbe({
+    current:wc.getURL(),expected,generation:entry.generation,expectedGeneration:generation,
+    enabled:preferences.domIndicators,expired:marker.expired,loading:wc.isLoadingMainFrame(),titleCount:parseTitle(entry.service,wc.getTitle()),
+  });
+  const timeout=setTimeout(()=>{if(valid())recordActivity(entry,null);marker.expired=true;},2000);
+  timeout.unref();
+  void Promise.resolve().then(()=>wc.executeJavaScriptInIsolatedWorld(1001,[{code}],false)).then(value=>{
+    if(valid())recordActivity(entry,Number.isSafeInteger(value)&&value>=0&&value<=9999999?value:null,'dom');
+  }).catch(()=>{if(valid())recordActivity(entry,null);}).finally(()=>{
+    clearTimeout(timeout);
+    if(entry.pendingProbe===marker)entry.pendingProbe=null;
+  });
 }
 function housekeeping() {
   const now = Date.now();
   for (const entry of views.values()) {
     const wc = entry.view.webContents;
     if (wc.isDestroyed()) continue;
-    refreshActivity(entry);
+    try{refreshActivity(entry)}catch{invalidateIndicator(entry);}
     if (shouldUnload({mode:preferences.mode,enabled:preferences.autoUnload,
         active:entry.key===visibleKey,loading:wc.isLoading(),audible:wc.isCurrentlyAudible(),pinned:pinnedKeys.has(entry.key),
         lastUsed:entry.lastUsed,now})) unload(entry.key);
@@ -96,7 +129,7 @@ function hide() {
 function originOf(url) { try{return new URL(url).origin;}catch{return '';} }
 function snapshot(entry) {
   const wc = entry.view.webContents;
-  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread, audible: wc.isCurrentlyAudible(), pinned:pinnedKeys.has(entry.key), canBack:navigationTarget(entry.service,wc.navigationHistory,'back')!==null, canForward:navigationTarget(entry.service,wc.navigationHistory,'forward')!==null};
+  return {key: entry.key, service: entry.service, space: entry.space, state: visibleKey === entry.key ? 'Active' : 'Background', loading: wc.isLoading(), url: originOf(wc.getURL()), error: entry.error || null, unread: entry.unread, indicatorSource:entry.indicatorSource, indicatorChecked:entry.indicatorChecked, indicatorStatus:!supportsUnread(entry.service)?'not-applicable':entry.error?'error':wc.isLoadingMainFrame()?'loading':!contentURL(entry.service,wc.getURL())?'unavailable':entry.unread===null?'unknown':'known', blocked:entry.blocked, audible: wc.isCurrentlyAudible(), pinned:pinnedKeys.has(entry.key), canBack:navigationTarget(entry.service,wc.navigationHistory,'back')!==null, canForward:navigationTarget(entry.service,wc.navigationHistory,'forward')!==null};
 }
 function publish(entry) {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && views.has(entry.key))
@@ -120,7 +153,7 @@ function configureSession(key) {
 }
 function getOrCreate(service, space) {
   const key = sessionKey(service, space);
-  if (views.has(key)) return views.get(key);
+  if (views.has(key)) {const existing=views.get(key);if(!existing.view.webContents.isDestroyed())return existing;unload(key);}
   if (views.size >= MAX_LOADED) throw new Error('Лимит 12 сессий. Выгрузите фоновую страницу в Void Engine.');
   configureSession(key);
   const view = new WebContentsView({webPreferences: {
@@ -129,12 +162,12 @@ function getOrCreate(service, space) {
     webviewTag: false, navigateOnDragDrop: false
   }});
   const wc = view.webContents;
-  const entry = {key, service, space, view, error: null, unread:null, lastNotified:0, lastUsed: Date.now()};
+  const entry = {key, service, space, view, error: null, blocked:false, unread:null, indicatorSource:'none', indicatorChecked:null, generation:0, pendingProbe:null, lastProbe:0, lastNotified:0, lastUsed: Date.now()};
   views.set(key, entry);
-  wc.on('will-navigate', details => { if (!allowedURL(service, details.url)) details.preventDefault(); });
-  wc.on('will-redirect', details => { if (details.isMainFrame && !allowedURL(service, details.url)) details.preventDefault(); });
+  wc.on('will-navigate', details => { if (!allowedURL(service, details.url)) {details.preventDefault();entry.blocked=true;publish(entry);} });
+  wc.on('will-redirect', details => { if (details.isMainFrame && !allowedURL(service, details.url)) {details.preventDefault();entry.blocked=true;publish(entry);} });
   wc.setWindowOpenHandler(({url}) => {
-    if (allowedURL(service, url)) { void wc.loadURL(url).catch(() => {}); }
+    if (allowedURL(service, url)) { void wc.loadURL(url).catch(() => {}); } else {entry.blocked=true;publish(entry);}
     return {action:'deny'};
   });
   wc.on('context-menu', (_event, params) => {
@@ -143,17 +176,17 @@ function getOrCreate(service, space) {
     if(target) Menu.buildFromTemplate([{label:'Открыть ссылку во внешнем браузере',click:()=>void shell.openExternal(target).catch(()=>{})}]).popup({window});
   });
   wc.on('will-attach-webview', event => event.preventDefault());
-  wc.on('did-start-loading', () => { entry.error = null; entry.unread = null; publish(entry); });
+  wc.on('did-start-loading', () => { entry.error = null; entry.blocked=false; invalidateIndicator(entry); publish(entry); });
   wc.on('did-stop-loading', () => { refreshActivity(entry); publish(entry); });
   wc.on('page-title-updated', () => refreshActivity(entry));
-  wc.on('did-navigate', () => { entry.unread = null; refreshActivity(entry); publish(entry); });
-  wc.on('did-navigate-in-page', () => { refreshActivity(entry); publish(entry); });
+  wc.on('did-navigate', () => { invalidateIndicator(entry); refreshActivity(entry); publish(entry); });
+  wc.on('did-navigate-in-page', () => { entry.generation++;entry.lastProbe=0;refreshActivity(entry);publish(entry); });
   wc.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-    if (isMainFrame && code !== -3) { entry.error = description; entry.unread = null; publish(entry); }
+    if (isMainFrame && code !== -3) { entry.error = 'Не удалось загрузить страницу ('+code+').'; invalidateIndicator(entry); publish(entry); }
   });
-  wc.on('render-process-gone', () => { entry.error = 'Процесс страницы остановлен. Нажмите обновить.'; entry.unread = null; publish(entry); });
-  wc.on('destroyed', () => { if (views.get(key) === entry) { views.delete(key); if (visibleKey === key) visibleKey = null; } });
-  void wc.loadURL(services[service].url).catch(error => { if (!entry.error && !wc.isDestroyed()) { entry.error = 'Не удалось загрузить страницу'; entry.unread = null; publish(entry); } });
+  wc.on('render-process-gone', () => { entry.error = 'Процесс страницы остановлен. Повторите подключение.'; invalidateIndicator(entry); publish(entry); });
+  wc.on('destroyed', () => { if (views.get(key) === entry) { views.delete(key); if (visibleKey === key) {if(window&&!window.isDestroyed())window.contentView.removeChildView(entry.view);visibleKey=null;} } });
+  void wc.loadURL(services[service].url).catch(error => { if (!entry.error && !wc.isDestroyed()) { entry.error = 'Не удалось загрузить страницу'; invalidateIndicator(entry); publish(entry); } });
   return entry;
 }
 function applyBounds(entry, rect) {
@@ -175,11 +208,11 @@ function open(service, space, rect) {
   publish(entry);
   return snapshot(entry);
 }
-function matchingEntry(service, space) { return views.get(sessionKey(service, space)); }
+function matchingEntry(service, space) { const entry=views.get(sessionKey(service,space));return entry&&!entry.view.webContents.isDestroyed()?entry:undefined; }
 handle('open', open);
 handle('bounds', (service, space, rect) => { const entry = matchingEntry(service, space); if (entry && visibleKey === entry.key) applyBounds(entry, rect); });
 handle('hide', (service, space) => { if (visibleKey === sessionKey(service, space)) hide(); });
-handle('reload', (service, space) => { const entry = matchingEntry(service, space); if (entry) { entry.error = null; if (!entry.view.webContents.getURL()) void entry.view.webContents.loadURL(services[service].url).catch(() => {}); else entry.view.webContents.reload(); } });
+handle('reload', (service, space) => { const entry = matchingEntry(service, space); if (!entry)return false;entry.error=null;entry.blocked=false;invalidateIndicator(entry);if(!allowedURL(service,entry.view.webContents.getURL()))void entry.view.webContents.loadURL(services[service].url).catch(()=>{});else entry.view.webContents.reload();return true; });
 handle('home', (service, space) => { const entry = matchingEntry(service, space); if (entry) void entry.view.webContents.loadURL(services[service].url).catch(() => {}); });
 handle('navigate', (service,space,direction) => {
   if(direction!=='back'&&direction!=='forward')throw new Error('Invalid navigation direction');
@@ -200,8 +233,11 @@ handle('preferences', value => {
   const pins=value.pinned??[];
   if(!Array.isArray(pins)||pins.length>120||!pins.every(p=>p&&isService(p.service)&&typeof p.space==='string'))throw new Error('Invalid pinned sessions');
   const nextPins=new Set(pins.map(p=>sessionKey(p.service,p.space)));
+  if(value.domIndicators!==undefined&&typeof value.domIndicators!=='boolean')throw new Error('Invalid DOM indicator preference');
   pinnedKeys=nextPins;
-  preferences = {mode:value.mode,autoUnload:value.autoUnload,notifications:value.notifications,closeToTray:value.closeToTray};
+  const domChanged=preferences.domIndicators!==(value.domIndicators??false);
+  preferences = {mode:value.mode,autoUnload:value.autoUnload,notifications:value.notifications,closeToTray:value.closeToTray,domIndicators:value.domIndicators??false};
+  if(domChanged)for(const e of views.values()){invalidateIndicator(e);refreshActivity(e);publish(e);}
   return {trayAvailable:!!tray};
 });
 handle('minimize-to-tray', () => {
@@ -209,12 +245,18 @@ handle('minimize-to-tray', () => {
   window.hide();
   return true;
 });
+function diagnosticData(){
+  return {version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron,mode:preferences.mode,domIndicators:preferences.domIndicators,loaded:[...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(e=>({service:e.service,loading:e.view.webContents.isLoading(),error:!!e.error,blocked:e.blocked,indicator:e.indicatorSource,pinned:pinnedKeys.has(e.key)}))};
+}
+handle('diagnostics',diagnosticData);
+handle('copy-diagnostics', () => {clipboard.writeText(JSON.stringify(diagnosticData(),null,2));return true;});
+handle('clear-notices', () => {const count=notices.length;notices.length=0;return count;});
 handle('metrics', () => {
   const metrics = app.getAppMetrics();
   return { processes: metrics.length,
     memoryMB: Math.round(metrics.reduce((sum, p) => sum + (p.memory?.workingSetSize || 0), 0) / 1024),
     cpu: Math.round(metrics.reduce((sum, p) => sum + (p.cpu?.percentCPUUsage || 0), 0) * 10) / 10,
-    loaded: [...views.values()].map(snapshot), notices:[...notices], trayAvailable:!!tray };
+    loaded: [...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(snapshot), notices:[...notices], trayAvailable:!!tray };
 });
 function createWindow() {
   window = new BrowserWindow({width: 1360, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#10101c',

@@ -15,6 +15,7 @@ const contentHosts = {
   Discord: ['discord.com'], WhatsApp: ['web.whatsapp.com'],
   VK: ['vk.com','vk.ru'], 'Яндекс Почта': ['mail.yandex.ru','mail.yandex.com'],
 };
+function supportsUnread(service){return Object.hasOwn(names,service);}
 function contentURL(service, value) {
   if (!Object.hasOwn(contentHosts, service)) return false;
   try {
@@ -43,4 +44,4 @@ function shouldUnload({mode, enabled, active, loading, audible, pinned, lastUsed
 function increased(previous, current) {
   return Number.isSafeInteger(previous) && Number.isSafeInteger(current) && current > previous;
 }
-module.exports = { contentURL, parseTitle, idleLimit, shouldUnload, increased };
+module.exports = { supportsUnread, contentURL, parseTitle, idleLimit, shouldUnload, increased };

@@ -24,7 +24,7 @@ try{
   fs.mkdirSync(appRoot,{recursive:true});
   fs.cpSync(path.join(root,'dist'),path.join(appRoot,'dist'),{recursive:true});
   fs.mkdirSync(path.join(appRoot,'electron'));
-  for(const name of ['main.cjs','preload.cjs','policy.cjs','activity.cjs','tray.png']){
+  for(const name of ['main.cjs','preload.cjs','policy.cjs','activity.cjs','inbox-adapter.cjs','tray.png']){
     fs.copyFileSync(path.join(root,'electron',name),path.join(appRoot,'electron',name));
   }
   fs.writeFileSync(path.join(appRoot,'package.json'),JSON.stringify({
