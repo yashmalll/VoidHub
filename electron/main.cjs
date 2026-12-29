@@ -1,10 +1,12 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, Tray, Menu, Notification, clipboard } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, Tray, Menu, Notification, clipboard, dialog, globalShortcut, screen } = require('electron');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { services, isService, validateSpace, sessionKey, allowedURL, navigationTarget, clampBounds } = require('./policy.cjs');
 const { contentURL, parseTitle, supportsUnread, shouldUnload, increased } = require('./activity.cjs');
 const {probeCode,canAcceptProbe}=require('./inbox-adapter.cjs');
+const {createAgents}=require('./agents.cjs');
+const {ACCELERATOR,overlayBounds}=require('./overlay.cjs');
 const rendererPath = join(__dirname, '../dist/index.html');
 const rendererURL = pathToFileURL(rendererPath).href;
 let window = null;
@@ -18,12 +20,54 @@ let pinnedKeys = new Set();
 const notices = [];
 const notificationObjects = new Set();
 let noticeSequence=0;
+let overlayActive=false, overlayShortcut=false, normalPlacement=null;
+const sendAgentEvent=payload=>{
+  if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed()&&window.webContents.getURL()===rendererURL)
+    window.webContents.send('void:agent-event',payload);
+};
+const agents=createAgents({emit:sendAgentEvent,chooseDirectory:async cwd=>{
+  const result=await dialog.showOpenDialog(window,{title:'Рабочая папка CLI',defaultPath:cwd||app.getPath('home'),properties:['openDirectory']});
+  return result.canceled?null:result.filePaths[0];
+},chooseBinary:async(agent,current)=>{
+  const result=await dialog.showOpenDialog(window,{title:'Исполняемый файл '+agent,defaultPath:current||app.getPath('home'),properties:['openFile'],...(process.platform==='win32'?{filters:[{name:'Исполняемый файл',extensions:['exe']}]}:{})});
+  return result.canceled?null:result.filePaths[0];
+}});
+function overlayState(){return {active:overlayActive,shortcut:overlayShortcut};}
+function leaveOverlay(keepVisible=false){
+  if(!overlayActive||!window||window.isDestroyed())return overlayState();
+  overlayActive=false;window.setAlwaysOnTop(false);
+  if(!keepVisible)window.hide();
+  if(normalPlacement){window.setBounds(normalPlacement.bounds);if(normalPlacement.maximized)window.maximize();normalPlacement=null;}
+  return overlayState();
+}
+function toggleOverlay(){
+  if(overlayActive)return leaveOverlay();
+  if(!window||window.isDestroyed())createWindow();
+  if(window.isMinimized())window.restore();
+  // A standard foreground window, never a game hook or injected overlay.
+  if(window.isFullScreen()){window.setFullScreen(false);return overlayState();}
+  normalPlacement={bounds:window.getNormalBounds(),maximized:window.isMaximized()};
+  if(normalPlacement.maximized)window.unmaximize();
+  let display;try{display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());}catch{display=screen.getPrimaryDisplay();}
+  window.setBounds(overlayBounds(display.workArea));
+  window.setAlwaysOnTop(true,'floating');overlayActive=true;
+  window.show();window.focus();return overlayState();
+}
+function configureOverlayShortcut(enabled){
+  if(!enabled){if(overlayShortcut)globalShortcut.unregister(ACCELERATOR);overlayShortcut=false;}
+  else if(!overlayShortcut){try{overlayShortcut=globalShortcut.register(ACCELERATOR,()=>{try{toggleOverlay()}catch(error){console.warn('Overlay unavailable:',error.message);}});}catch{overlayShortcut=false;}}
+  return overlayState();
+}
 
 function showWindow() {
   if (!window || window.isDestroyed()) createWindow();
+  if (overlayActive) leaveOverlay(true);
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+}
+function confirmAgentExit(){
+  return !agents.runningCount()||dialog.showMessageBoxSync(window,{type:'warning',title:'CLI-агенты работают',message:'Закрыть Void Hub и завершить CLI-сессии?',detail:'Несохранённая работа агентов может прерваться.',buttons:['Отмена','Завершить'],defaultId:0,cancelId:0})===1;
 }
 function createTray() {
   // GTK tray creation requires a desktop display; skip in headless CI.
@@ -33,7 +77,8 @@ function createTray() {
     tray.setToolTip('Void Hub — Nebula');
     tray.setContextMenu(Menu.buildFromTemplate([
       {label:'Открыть Void Hub', click:showWindow},
-      {label:'Выход', click:()=>app.quit()}
+      {label:'Открыть поверх окон', click:toggleOverlay},
+      {label:'Выход', click:()=>{if(confirmAgentExit())app.quit();}}
     ]));
     tray.on('click',showWindow);
   } catch (error) { console.warn('Tray unavailable:', error.message); tray = null; }
@@ -226,7 +271,7 @@ handle('navigate', (service,space,direction) => {
 });
 handle('external', service => { if (!isService(service)) throw new Error('Unsupported service'); return shell.openExternal(services[service].url); });
 handle('unload', (service, space) => unload(sessionKey(service, space)));
-handle('unload-background', () => { let count = 0; for (const key of [...views.keys()]) if (key !== visibleKey && !pinnedKeys.has(key) && !views.get(key)?.view.webContents.isCurrentlyAudible() && unload(key)) count++; return count; });
+handle('unload-background', () => { let count = 0; for (const key of [...views.keys()]) if (key !== visibleKey && !pinnedKeys.has(key) && !views.get(key)?.view.webContents.isCurrentlyAudible() && !views.get(key)?.view.webContents.isLoading() && unload(key)) count++; return count; });
 handle('preferences', value => {
   if (!value || !['Eco','Balanced','Performance'].includes(value.mode) ||
       !['autoUnload','notifications','closeToTray'].every(k=>typeof value[k]==='boolean')) throw new Error('Invalid preferences');
@@ -242,11 +287,22 @@ handle('preferences', value => {
 });
 handle('minimize-to-tray', () => {
   if (!tray) return false;
-  window.hide();
+  if(overlayActive)leaveOverlay();else window.hide();
   return true;
 });
+handle('agent-status',()=>agents.status());
+handle('agent-docs',agent=>{const urls={codex:'https://github.com/openai/codex',agy:'https://antigravity.google/docs/cli/reference/'};if(!Object.hasOwn(urls,agent))throw new Error('Unsupported CLI');return shell.openExternal(urls[agent]);});
+handle('agent-select',agent=>agents.select(agent));
+handle('agent-select-binary',agent=>agents.selectBinary(agent));
+handle('agent-start',(agent,cols,rows)=>agents.start(agent,cols,rows));
+handle('agent-write',(agent,id,data)=>agents.write(agent,id,data));
+handle('agent-resize',(agent,id,cols,rows)=>agents.resize(agent,id,cols,rows));
+handle('agent-ack',(agent,id)=>agents.ack(agent,id));
+handle('agent-stop',(agent,id)=>agents.stop(agent,id));
+handle('overlay-toggle',toggleOverlay);
+handle('overlay-shortcut',enabled=>{if(typeof enabled!=='boolean')throw new Error('Invalid shortcut preference');return configureOverlayShortcut(enabled);});
 function diagnosticData(){
-  return {version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron,mode:preferences.mode,domIndicators:preferences.domIndicators,loaded:[...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(e=>({service:e.service,loading:e.view.webContents.isLoading(),error:!!e.error,blocked:e.blocked,indicator:e.indicatorSource,pinned:pinnedKeys.has(e.key)}))};
+  return {version:app.getVersion(),platform:process.platform,arch:process.arch,electron:process.versions.electron,agentProcesses:agents.runningCount(),overlay:overlayState(),mode:preferences.mode,domIndicators:preferences.domIndicators,loaded:[...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(e=>({service:e.service,loading:e.view.webContents.isLoading(),error:!!e.error,blocked:e.blocked,indicator:e.indicatorSource,pinned:pinnedKeys.has(e.key)}))};
 }
 handle('diagnostics',diagnosticData);
 handle('copy-diagnostics', () => {clipboard.writeText(JSON.stringify(diagnosticData(),null,2));return true;});
@@ -256,7 +312,7 @@ handle('metrics', () => {
   return { processes: metrics.length,
     memoryMB: Math.round(metrics.reduce((sum, p) => sum + (p.memory?.workingSetSize || 0), 0) / 1024),
     cpu: Math.round(metrics.reduce((sum, p) => sum + (p.cpu?.percentCPUUsage || 0), 0) * 10) / 10,
-    loaded: [...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(snapshot), notices:[...notices], trayAvailable:!!tray };
+    loaded: [...views.values()].filter(e=>!e.view.webContents.isDestroyed()).map(snapshot), notices:[...notices], trayAvailable:!!tray, agentProcesses:agents.runningCount(), overlay:overlayState() };
 });
 function createWindow() {
   window = new BrowserWindow({width: 1360, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#10101c',
@@ -267,12 +323,13 @@ function createWindow() {
   window.webContents.on('will-redirect', details => { if (details.url !== rendererURL) details.preventDefault(); });
   window.webContents.setWindowOpenHandler(() => ({action:'deny'}));
   window.webContents.on('will-attach-webview', event => event.preventDefault());
-  window.webContents.on('did-start-navigation', details => { if (details.isMainFrame) hide(); });
+  window.webContents.on('did-start-navigation', details => { if (details.isMainFrame) {hide();agents.closeAll();} });
   window.on('close', event => {
-    if (!quitting && preferences.closeToTray && tray) { event.preventDefault(); window.hide(); return; }
-    hide(); for (const key of [...views.keys()]) unload(key);
+    if (!quitting && preferences.closeToTray && tray) { event.preventDefault();if(overlayActive)leaveOverlay();else window.hide();return; }
+    if(!quitting&&!confirmAgentExit()){event.preventDefault();return;}
+    agents.closeAll();hide(); for (const key of [...views.keys()]) unload(key);
   });
-  window.on('closed', () => { window = null; });
+  window.on('closed', () => { window = null;overlayActive=false;normalPlacement=null; });
   void window.loadFile(rendererPath);
 }
 app.whenReady().then(() => {
@@ -280,14 +337,15 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler(() => false);
   createWindow();
   createTray();
+  if(require.main===module&&process.argv.includes('--overlay')){try{toggleOverlay()}catch(error){console.warn('Overlay unavailable:',error.message);}}
   timer = setInterval(housekeeping, 5_000);
   timer.unref();
   app.on('activate', showWindow);
 });
-app.on('before-quit', () => { quitting=true; if(timer)clearInterval(timer); if(tray){tray.destroy();tray=null;} });
+app.on('before-quit', () => { quitting=true;agents.closeAll();globalShortcut.unregisterAll();if(timer)clearInterval(timer); if(tray){tray.destroy();tray=null;} });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 // The offline smoke harness imports this module in an isolated temporary profile.
 if (require.main === module) {
   if (!app.requestSingleInstanceLock()) app.quit();
-  else app.on('second-instance',showWindow);
+  else app.on('second-instance',(_event,argv)=>{if(argv.includes('--overlay')){try{toggleOverlay()}catch{showWindow();}}else showWindow();});
 }

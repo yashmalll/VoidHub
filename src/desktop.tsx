@@ -6,7 +6,11 @@ export type SessionRef = {service:ServiceName;space:string};
 type Bounds = {x:number;y:number;width:number;height:number};
 export type ServiceState = {key:string;service:ServiceName;space:string;state:'Active'|'Background';url:string;loading:boolean;error:string|null;unread:number|null;audible:boolean;pinned:boolean;canBack:boolean;canForward:boolean;indicatorSource:'none'|'title'|'dom';indicatorChecked:number|null;indicatorStatus:'known'|'unknown'|'loading'|'unavailable'|'error'|'not-applicable';blocked:boolean};
 export type Notice = {id:string;service:ServiceName;space:string;count:number;at:number};
-export type Metrics = {processes:number;memoryMB:number;cpu:number;loaded:ServiceState[];notices:Notice[];trayAvailable:boolean};
+export type AgentId='codex'|'agy';
+export type AgentStatus={agent:AgentId;cwd:string|null;binarySelected:boolean;installed:boolean;ptyAvailable:boolean;running:boolean;stopping:boolean;id:number|null;exitCode:number|null};
+export type AgentEvent=({type:'state'}&AgentStatus)|{type:'data';agent:AgentId;id:number;data:string};
+export type OverlayState={active:boolean;shortcut:boolean};
+export type Metrics = {processes:number;memoryMB:number;cpu:number;loaded:ServiceState[];notices:Notice[];trayAvailable:boolean;agentProcesses:number;overlay:OverlayState};
 export type DesktopPreferences = {mode:'Eco'|'Balanced'|'Performance';autoUnload:boolean;notifications:boolean;closeToTray:boolean;pinned:SessionRef[];domIndicators:boolean};
 interface DesktopAPI {
   open(service:ServiceName,space:string,bounds:Bounds):Promise<ServiceState>;
@@ -23,6 +27,18 @@ interface DesktopAPI {
   copyDiagnostics():Promise<boolean>;
   clearNotices():Promise<number>;
   metrics():Promise<Metrics>;
+  agentDocs(agent:AgentId):Promise<void>;
+  agentStatus():Promise<AgentStatus[]>;
+  agentSelectBinary(agent:AgentId):Promise<AgentStatus>;
+  agentSelect(agent:AgentId):Promise<AgentStatus>;
+  agentStart(agent:AgentId,cols:number,rows:number):Promise<AgentStatus>;
+  agentWrite(agent:AgentId,id:number,data:string):Promise<boolean>;
+  agentResize(agent:AgentId,id:number,cols:number,rows:number):Promise<boolean>;
+  agentAck(agent:AgentId,id:number):Promise<boolean>;
+  agentStop(agent:AgentId,id:number):Promise<boolean>;
+  onAgentEvent(callback:(event:AgentEvent)=>void):()=>void;
+  overlayToggle():Promise<OverlayState>;
+  overlayShortcut(enabled:boolean):Promise<OverlayState>;
   onServiceState(callback:(state:ServiceState)=>void):()=>void;
 }
 declare global { interface Window {voidDesktop?:DesktopAPI} }
@@ -57,16 +73,14 @@ export function LiveService({service,space,onClose,paused,pinned,onPin}:{service
   <div className="live-footer"><Shield size={14}/> {mediaService?'Веб-плеер · поддержка DRM и входа зависит от сервиса.':service==='Яндекс'?'Поиск · внешняя ссылка: контекстное меню → открыть в браузере.':'Локальная изолированная сессия · разрешения ограничены.'}</div>
  </div>
 }
-export function DesktopResources({pins,onPin,onOpen}:{pins:SessionRef[];onPin:(ref:SessionRef)=>void;onOpen:(ref:SessionRef)=>void}){
+export function DesktopResources({pins,onPin,onOpen,metrics,refresh}:{pins:SessionRef[];onPin:(ref:SessionRef)=>void;onOpen:(ref:SessionRef)=>void;metrics:Metrics|null;refresh:()=>Promise<void>}){
  const isPinned=(ref:SessionRef)=>pins.some(p=>p.service===ref.service&&p.space===ref.space);
- const [metrics,setMetrics]=useState<Metrics|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- const reload=()=>desktop?.metrics();
- useEffect(()=>{let mounted=true;let running=false;const tick=async()=>{if(running)return;running=true;try{const m=await reload();if(mounted&&m){setMetrics(m);setError('')}}catch(e){if(mounted)setError(String(e))}finally{running=false}};void tick();const id=setInterval(tick,2500);return()=>{mounted=false;clearInterval(id)}},[]);
- const run=async (fn:()=>Promise<unknown>)=>{setBusy(true);try{await fn();const m=await reload();if(m)setMetrics(m)}catch(e){setError(String(e))}finally{setBusy(false)}};
+ const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const run=async (fn:()=>Promise<unknown>)=>{setBusy(true);try{setError('');await fn();await refresh()}catch(e){setError(String(e))}finally{setBusy(false)}};
  return <section className="desktop-resources"><div className="section-title"><h2><Activity size={18}/> Реальные ресурсы Electron</h2><span className="demo"><i className="status-dot"/> Локально</span></div>
  {error&&<p className="live-error">{error}</p>}
- <div className="stats"><div className="stat"><span>Память процессов</span><strong>{metrics?metrics.memoryMB+' МБ':'—'}</strong><small>Суммарный working set, не уникальная RAM</small></div><div className="stat"><span>CPU процессов</span><strong>{metrics?metrics.cpu+'%':'—'}</strong><small>По данным Electron</small></div><div className="stat"><span>Загруженные страницы</span><strong>{metrics?.loaded.length??'—'}</strong><small>{metrics?.processes??'—'} процессов</small></div></div>
- <div className="section-title"><h2>Загруженные сессии</h2><button className="secondary" disabled={busy||!metrics?.loaded.some(s=>s.state==='Background'&&!s.audible&&!isPinned(s))} onClick={()=>desktop&&run(()=>desktop.unloadBackground())}><Trash2 size={15}/> Выгрузить свободные</button></div>
+ <div className="stats"><div className="stat"><span>Память процессов</span><strong>{metrics?metrics.memoryMB+' МБ':'—'}</strong><small>Суммарный working set, не уникальная RAM</small></div><div className="stat"><span>CPU процессов</span><strong>{metrics?metrics.cpu+'%':'—'}</strong><small>По данным Electron</small></div><div className="stat"><span>Загруженные страницы</span><strong>{metrics?.loaded.length??'—'}</strong><small>{metrics?.processes??'—'} процессов Electron · CLI: {metrics?.agentProcesses??'—'}</small></div></div>
+ <div className="section-title"><h2>Загруженные сессии</h2><button className="secondary" disabled={busy||!metrics?.loaded.some(s=>s.state==='Background'&&!s.audible&&!s.loading&&!isPinned(s))} onClick={()=>desktop&&run(()=>desktop.unloadBackground())}><Trash2 size={15}/> Выгрузить свободные</button></div>
  <div className="panel">{metrics?.loaded.map(s=><div className="resource-row" key={s.key}><div><strong>{s.service}</strong><small>{s.space} · {s.audible?'Воспроизведение':s.state==='Active'?'Открыт':'Фон'}{!['Spotify','Яндекс Музыка','Яндекс'].includes(s.service)&&' · Индикатор: '+(s.unread??'—')}</small></div><div className="session-actions"><button className={'icon-button '+(isPinned(s)?'pinned':'')} title={isPinned(s)?'Открепить':'Закрепить'} aria-label={'Закрепить '+s.service+' · '+s.space} aria-pressed={isPinned(s)} onClick={()=>onPin({service:s.service,space:s.space})}><Pin size={16} fill={isPinned(s)?'currentColor':'none'}/></button><button className="secondary" onClick={()=>onOpen({service:s.service,space:s.space})}>Открыть</button><button className="secondary" disabled={busy} title="Выгрузить эту страницу (даже закреплённую)" onClick={()=>desktop&&run(()=>desktop.unload(s.service,s.space))}><Trash2 size={15}/> Выгрузить</button></div></div>)}{!metrics?.loaded.length&&<p className="empty">Откройте веб-сервис, чтобы увидеть его здесь.</p>}</div>
- <p className="hint">Закреплённые и звучащие страницы защищены от таймера и массовой выгрузки. Ручная выгрузка отдельной страницы завершает WebContents, но не удаляет профиль. Новые события из выгруженного сервиса не отслеживаются.</p></section>
+ <p className="hint">Закреплённые, загружающиеся и звучащие страницы защищены от таймера и массовой выгрузки. Ручная выгрузка отдельной страницы завершает WebContents, но не удаляет профиль. Новые события из выгруженного сервиса не отслеживаются.</p></section>
 }

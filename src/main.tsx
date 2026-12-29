@@ -1,6 +1,6 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useRef,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity,ArrowUpRight,Bell,Check,ChevronRight,Folder,Grid2X2,Inbox,Layers,LayoutGrid,Menu,Minimize2,Orbit,Pin,Plus,RefreshCw,Search,Settings, X} from 'lucide-react';
+import {Activity,ArrowUpRight,Bell,Check,ChevronRight,Folder,Grid2X2,Inbox,Layers,LayoutGrid,Menu,Minimize2,Orbit,Pin,Plus,RefreshCw,Search,Settings, X,TerminalSquare,PictureInPicture2} from 'lucide-react';
 import {desktop,LiveService,DesktopResources,type DesktopPreferences,type Metrics,type ServiceName,type SessionRef} from './desktop';
 import {communication,media,utilities,services,seed,urls,type Message} from './data';
 import {readLocal} from './storage';
@@ -9,7 +9,8 @@ import {InboxView} from './inbox';
 import {CheckMark,PageTitle,Section,Segmented,ServiceIcon,Toggle} from './ui';
 import './style.css';
 
-type View='Overview'|'Inbox'|'Pulse'|'Resources'|'Settings'|'Catalog'|ServiceName;
+const AgentsPage=lazy(()=>import('./agents'));
+type View='Overview'|'Inbox'|'Pulse'|'Resources'|'Settings'|'Catalog'|'Agents'|ServiceName;
 const ALL='Все пространства';
 const navigation=[
   {id:'Overview',label:'Обзор',icon:LayoutGrid},
@@ -17,6 +18,7 @@ const navigation=[
   {id:'Pulse',label:'Уведомления',icon:Bell},
   {id:'Resources',label:'Ресурсы',icon:Activity},
   {id:'Catalog',label:'Сервисы',icon:Grid2X2},
+  {id:'Agents',label:'CLI-агенты',icon:TerminalSquare},
   {id:'Settings',label:'Настройки',icon:Settings},
 ] as const;
 const isService=(v:View):v is ServiceName=>services.includes(v as ServiceName);
@@ -52,6 +54,16 @@ function App(){
   const [domIndicators,setDomIndicators]=useSaved('dom-indicators',false);
   const [inboxMode,setInboxMode]=useSaved('inbox-mode','Активность');
   const [metrics,setMetrics]=useState<Metrics|null>(null);
+  const [agentsVisited,setAgentsVisited]=useState(false);
+  const [overlayEnabled,setOverlayEnabled]=useSaved('overlay-shortcut',false);
+  const metricsInFlight=useRef<Promise<void>|null>(null);
+  const metricsMounted=useRef(true);
+  const refreshMetrics=():Promise<void>=>{
+    if(!desktop)return Promise.resolve();
+    if(metricsInFlight.current)return metricsInFlight.current;
+    const pending=desktop.metrics().then(m=>{if(metricsMounted.current)setMetrics(m)}).catch(()=>{if(metricsMounted.current)setMetrics(null)}).finally(()=>{metricsInFlight.current=null});
+    metricsInFlight.current=pending;return pending;
+  };
   const [menu,setMenu]=useState(false),[modal,setModal]=useState(false),[newSpace,setNewSpace]=useState('');
   const [toast,setToast]=useState(''),[searchFocus,setSearchFocus]=useState(0);
   const [live,setLive]=useState(false);
@@ -90,11 +102,15 @@ function App(){
   useEffect(()=>{if(!desktop)return;void desktop.preferences({mode:realMode,autoUnload,notifications,closeToTray,pinned:pins,domIndicators}).catch(()=>{})},[realMode,autoUnload,notifications,closeToTray,pins,domIndicators]);
   useEffect(()=>{
     const api=desktop;if(!api)return;
-    let active=true,busy=false;
-    const tick=async()=>{if(busy)return;busy=true;try{const m=await api.metrics();if(active)setMetrics(m)}catch{if(active)setMetrics(null)}finally{busy=false}};
-    void tick();const id=setInterval(tick,2000);const off=api.onServiceState(()=>{void tick()});
-    return()=>{active=false;clearInterval(id);off()};
+    metricsMounted.current=true;
+    let active=true,epoch=0,timer:ReturnType<typeof setTimeout>|undefined,eventTimer:ReturnType<typeof setTimeout>|undefined;
+    const cycle=async()=>{const generation=++epoch;await refreshMetrics();if(active&&generation===epoch)timer=setTimeout(cycle,document.hidden?15000:3000)};
+    const request=()=>{if(document.hidden||eventTimer)return;eventTimer=setTimeout(()=>{eventTimer=undefined;void refreshMetrics()},500)};
+    const visibility=()=>{clearTimeout(timer);if(active)void cycle()};
+    void cycle();const off=api.onServiceState(request);document.addEventListener('visibilitychange',visibility);
+    return()=>{active=false;metricsMounted.current=false;clearTimeout(timer);clearTimeout(eventTimer);off();document.removeEventListener('visibilitychange',visibility)};
   },[]);
+  useEffect(()=>{if(desktop)void desktop.overlayShortcut(overlayEnabled).then(()=>refreshMetrics()).catch(()=>{})},[overlayEnabled]);
   useEffect(()=>()=>{if(toastTimer.current)clearTimeout(toastTimer.current)},[]);
   const notify=(text:string)=>{setToast(text);if(toastTimer.current)clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(''),2500)};
   const go=(next:View,targetSpace?:string)=>{
@@ -102,6 +118,7 @@ function App(){
     if(desktop&&isService(next)&&destination===ALL)destination=displaySpaces.find(s=>visibleIn(next,s))??spaces.find(s=>visibleIn(next,s))??spaces[0]??'Личное';
     if(destination!==activeSpace)setSpace(destination);
     if(desktop&&isService(next))remember({service:next,space:destination});
+    if(next==='Agents')setAgentsVisited(true);
     if(next==='Catalog')setCatalogWorkspace(destination===ALL?null:destination);
     setView(next);setLive(!!desktop&&isService(next));setMenu(false);
   };
@@ -116,7 +133,7 @@ function App(){
   };
   const focusSearch=()=>{setView('Inbox');setLive(false);setMenu(false);setSearchFocus(n=>n+1)};
   useEffect(()=>{
-    const key=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();focusSearch()}if(e.key==='Escape'){setModal(false);setMenu(false)}};
+    const key=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!(e.target instanceof Element&&e.target.closest('.terminal-surface'))){e.preventDefault();focusSearch()}if(e.key==='Escape'){setModal(false);setMenu(false)}};
     window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);
   },[]);
   const resetStyle=()=>{setTheme('Nebula');setAccent('#b1a3e4');setRadius(5);setEffects(true);setGlass(true);setOpacity(82);setBlur(18);setDensity('Compact')};
@@ -133,7 +150,7 @@ function App(){
       <button className="icon-button rail-settings" title="Настройки" aria-label="Настройки" onClick={()=>go('Settings')}><Settings size={19}/></button>
     </aside>
     <aside className={'sidebar '+(menu?'mobile-open':'')} aria-label="Навигация">
-      <div className="brand"><div><strong>Void Hub</strong><small>Nebula / 0.6.0</small></div><button className="icon-button mobile-close" onClick={()=>setMenu(false)} aria-label="Закрыть меню"><X size={18}/></button></div>
+      <div className="brand"><div><strong>Void Hub</strong><small>Nebula / 0.7.0</small></div><button className="icon-button mobile-close" onClick={()=>setMenu(false)} aria-label="Закрыть меню"><X size={18}/></button></div>
       <button className="search-side" onClick={focusSearch}><Search size={16}/> <span>Поиск в Inbox</span><kbd>Ctrl K</kbd></button>
       <nav className="primary-nav">{navigation.map(({id,label,icon:Icon})=><button className={'nav-item '+(view===id?'active':'')} key={id} data-nav={id} onClick={()=>go(id)} aria-current={view===id?'page':undefined}><Icon size={17} strokeWidth={1.8}/><span>{label}</span>{id==='Inbox'&&!desktop&&<b>{scoped.filter(m=>m.unread).length}</b>}{id==='Pulse'&&desktop&&scopedNotices.length>0&&<b>{scopedNotices.length}</b>}</button>)}</nav>
       <div className="nav-heading"><span>Пространства</span><button className="icon-button" title="Добавить пространство" onClick={()=>setModal(true)}><Plus size={16}/></button></div>
@@ -144,9 +161,10 @@ function App(){
     </aside>
     {menu&&<button className="menu-scrim" aria-label="Закрыть меню" onClick={()=>setMenu(false)}/>}
     <main className={useLive?'native-main':''}>
-      <header className="top"><div className="row breadcrumbs"><button className="icon-button mobile-menu" title="Меню" onClick={()=>setMenu(!menu)}><Menu size={19}/></button><span className="breadcrumb">{activeSpace}</span><ChevronRight size={14}/><strong>{displayTitle}</strong></div><div className="row top-actions"><span className="mode-label"><i className={'status-dot '+(desktop?'online':'')}/>{desktop?'Electron':'Демо'}</span><button className="icon-button" title="Уведомления" onClick={()=>go('Pulse')}><Bell size={18}/></button><button className="icon-button" title="Настройки" onClick={()=>go('Settings')}><Settings size={18}/></button>{desktop&&metrics?.trayAvailable&&<button className="icon-button" title="Свернуть в трей" onClick={()=>void desktop?.minimizeToTray().catch(()=>notify('Трей недоступен'))}><Minimize2 size={18}/></button>}</div></header>
-      <div className={'content '+(useLive?'native-content':view==='Inbox'||view==='Pulse'&&!desktop||isService(view)&&communication.includes(view)?'inbox-content':'')}>
-      {useLive&&isService(view)?<LiveService key={view+activeSpace} service={view} space={activeSpace===ALL?(spaces[0]??'Личное'):activeSpace} onClose={()=>go('Overview')} paused={menu||modal} pinned={isPinned({service:view,space:activeSpace})} onPin={()=>togglePin({service:view,space:activeSpace})}/>:
+      <header className="top"><div className="row breadcrumbs"><button className="icon-button mobile-menu" title="Меню" onClick={()=>setMenu(!menu)}><Menu size={19}/></button><span className="breadcrumb">{activeSpace}</span><ChevronRight size={14}/><strong>{displayTitle}</strong></div><div className="row top-actions"><span className="mode-label"><i className={'status-dot '+(desktop?'online':'')}/>{desktop?(metrics?.overlay.active?'Оверлей':'Electron'):'Демо'}</span>{desktop&&<button className={'icon-button '+(metrics?.overlay.active?'pinned':'')} title={metrics?.overlay.active?'Скрыть оверлей':'Открыть поверх окон'} aria-label="Оверлей" aria-pressed={!!metrics?.overlay.active} onClick={()=>void desktop?.overlayToggle().then(()=>refreshMetrics()).catch(()=>notify('Оверлей недоступен'))}><PictureInPicture2 size={18}/></button>}<button className="icon-button" title="Уведомления" onClick={()=>go('Pulse')}><Bell size={18}/></button><button className="icon-button" title="Настройки" onClick={()=>go('Settings')}><Settings size={18}/></button>{desktop&&metrics?.trayAvailable&&<button className="icon-button" title="Свернуть в трей" onClick={()=>void desktop?.minimizeToTray().catch(()=>notify('Трей недоступен'))}><Minimize2 size={18}/></button>}</div></header>
+      <div className={'content '+(useLive?'native-content':view==='Agents'?'agents-content':view==='Inbox'||view==='Pulse'&&!desktop||isService(view)&&communication.includes(view)?'inbox-content':'')}>
+      {agentsVisited&&<div className="agents-host" hidden={view!=='Agents'}><Suspense fallback={<div className="panel empty">Загрузка терминала…</div>}><AgentsPage visible={view==='Agents'}/></Suspense></div>}
+      {view==='Agents'?null:useLive&&isService(view)?<LiveService key={view+activeSpace} service={view} space={activeSpace===ALL?(spaces[0]??'Личное'):activeSpace} onClose={()=>go('Overview')} paused={menu||modal} pinned={isPinned({service:view,space:activeSpace})} onPin={()=>togglePin({service:view,space:activeSpace})}/>:
       view==='Overview'?<>
         <PageTitle title="Обзор" description={activeSpace===ALL?'Сервисы во всех рабочих пространствах.':activeSpace} actions={<button className="secondary" onClick={()=>go('Catalog')}><Grid2X2 size={15}/> Сервисы</button>}/>
         <div className="overview-metrics panel"><button onClick={()=>go(desktop?'Pulse':'Inbox')}><span>{desktop?'Сумма индикаторов':'Демо-непрочитанные'}</span><strong className="numeric">{known.length?known.reduce((a,b)=>a+b,0):'—'}</strong><small>{desktop?'Не число сообщений':'В выбранном пространстве'}</small></button><button onClick={()=>go('Resources')}><span>Загруженные сессии</span><strong className="numeric">{desktop?scopedSessions.length:'—'}</strong><small>{services.length} доступных сервисов</small></button><button onClick={()=>go('Resources')}><span>Память приложения</span><strong className="numeric">{metrics?metrics.memoryMB+' МБ':'—'}</strong><small>Сумма working set</small></button></div>
@@ -168,7 +186,7 @@ function App(){
       </>:
       view==='Resources'?<>
         <PageTitle title="Ресурсы" description="Загруженные страницы и политика работы в фоне." actions={desktop?<button className="secondary" onClick={()=>void desktop?.copyDiagnostics().then(()=>notify('Диагностика скопирована')).catch(()=>notify('Не удалось скопировать диагностику'))}>Копировать диагностику</button>:undefined}/>
-        {desktop?<DesktopResources pins={pins} onPin={togglePin} onOpen={ref=>go(ref.service,ref.space)}/>:<div className="panel empty"><Activity size={23}/><strong>Доступно в приложении Electron</strong><small>В веб-прототипе системные метрики не имитируются.</small></div>}
+        {desktop?<DesktopResources pins={pins} metrics={metrics} refresh={refreshMetrics} onPin={togglePin} onOpen={ref=>go(ref.service,ref.space)}/>:<div className="panel empty"><Activity size={23}/><strong>Доступно в приложении Electron</strong><small>В веб-прототипе системные метрики не имитируются.</small></div>}
         <Section title="Режим производительности"><div className="panel settings"><div className="setting"><div><strong>Профиль</strong><small>Eco: 2 минуты · Balanced: 15 минут · Performance: без таймера</small></div><Segmented label="Профиль производительности" options={['Eco','Balanced','Performance']} value={realMode} onChange={setMode}/></div><Toggle label="Автоматическая выгрузка" description="Только незакреплённые фоновые страницы без звука и загрузки. Черновики могут потеряться." value={autoUnload} onChange={setAutoUnload} disabled={!desktop}/></div><p className="hint">Выгруженные сессии не получают события. Профиль авторизации сохраняется.</p></Section>
       </>:
       <>
@@ -184,11 +202,12 @@ function App(){
           <Toggle label="Анимации" description="Короткие переходы интерфейса, без фоновых анимаций." value={effects} onChange={setEffects}/>
         </div></Section>
         <Section title="Рабочие пространства" actions={<button className="secondary" onClick={()=>setModal(true)}><Plus size={15}/> Добавить</button>}><div className="panel settings">{spaces.map(s=><div className="setting" key={s}><div className="row"><Folder size={17}/><div><strong>{s}</strong><small>{hiddenSpaces.includes(s)?'Скрыто из навигации':'Отображается в навигации'}</small></div></div><button className="visibility-control" aria-label={'Показывать '+s} aria-pressed={!hiddenSpaces.includes(s)} onClick={()=>toggleSpace(s,hiddenSpaces.includes(s))}><CheckMark active={!hiddenSpaces.includes(s)}/> Показывать</button><button className="text-button" onClick={()=>{chooseSpace(s);go('Overview',s)}}>Открыть <ChevronRight size={14}/></button></div>)}</div><p className="hint">Скрытие не удаляет профиль, переписку и данные; «Все пространства» включает скрытые. <button className="text-button" onClick={()=>go('Catalog')}>Настроить видимые сервисы <ChevronRight size={14}/></button></p></Section>
+        <Section title="Оверлей"><div className="panel settings"><Toggle label="Глобальная клавиша оверлея" description={overlayEnabled?(metrics?.overlay.shortcut?'Ctrl + Shift + Space · активна':'Регистрация недоступна или сочетание занято; проверьте настройки системы.'):'Ctrl + Shift + Space · вызвать или скрыть окно поверх других приложений.'} value={overlayEnabled} onChange={setOverlayEnabled} disabled={!desktop}/><div className="setting"><div><strong>Открыть поверх окон</strong><small>Без внедрения в игры. Wayland и эксклюзивный fullscreen могут ограничивать оверлей.</small></div><button className="secondary" disabled={!desktop} onClick={()=>void desktop?.overlayToggle().then(()=>refreshMetrics()).catch(()=>notify('Оверлей недоступен'))}><PictureInPicture2 size={15}/> Оверлей</button></div></div></Section>
         <Section title="Приложение"><div className="panel settings"><Toggle label="Экспериментальные индикаторы DOM" description="Только числовая подпись ссылки Inbox для Gmail и Яндекс Почты, без текста сообщений. Выключено по умолчанию." value={domIndicators} onChange={setDomIndicators} disabled={!desktop}/><Toggle label="Системные уведомления" description="Только рост индикатора, без текста сообщений." value={notifications} onChange={setNotifications} disabled={!desktop}/><Toggle label="Закрывать в трей" description={metrics?.trayAvailable?'Полный выход доступен в меню трея.':'Трей недоступен в текущей среде.'} value={closeToTray} onChange={setCloseToTray} disabled={!metrics?.trayAvailable}/><div className="setting"><div><strong>Демо-данные Inbox</strong><small>Не затрагивает сторонние аккаунты и реальные сессии.</small></div><button className="secondary" onClick={()=>{setMessages(seed);notify('Демо-данные восстановлены')}}>Сбросить</button></div></div></Section>
       </>}
       </div>
     </main>
-    {modal&&<div className="modal-backdrop" onClick={()=>setModal(false)}><form className="modal" role="dialog" aria-modal="true" aria-label="Новое пространство" onClick={e=>e.stopPropagation()} onSubmit={e=>{e.preventDefault();const n=newSpace.trim();if(!n||spaces.includes(n)||n===ALL)return;setSpaces(old=>[...old,n]);setNewSpace('');setModal(false);go('Overview',n);notify('Пространство создано')}}><h2>Новое пространство</h2><label htmlFor="space-name">Название</label><input id="space-name" placeholder="Например, Учёба" maxLength={120} value={newSpace} onChange={e=>setNewSpace(e.target.value)} autoFocus/><div className="row"><div className="spacer"/><button className="secondary" type="button" onClick={()=>setModal(false)}>Отмена</button><button className="primary" disabled={!newSpace.trim()||spaces.includes(newSpace.trim())||newSpace.trim()===ALL} type="submit">Создать</button></div></form></div>}
+    {modal&&<div className="modal-backdrop" onClick={()=>setModal(false)}><form className="modal" role="dialog" aria-modal="true" aria-label="Новое пространство" onClick={e=>e.stopPropagation()} onSubmit={e=>{e.preventDefault();const n=newSpace.trim();if(!n||spaces.includes(n)||n===ALL||spaces.length>=120)return;setSpaces(old=>[...old,n]);setNewSpace('');setModal(false);go('Overview',n);notify('Пространство создано')}}><h2>Новое пространство</h2><label htmlFor="space-name">Название</label><input id="space-name" placeholder="Например, Учёба" maxLength={120} value={newSpace} onChange={e=>setNewSpace(e.target.value)} autoFocus/><div className="row"><div className="spacer"/><button className="secondary" type="button" onClick={()=>setModal(false)}>Отмена</button><button className="primary" disabled={!newSpace.trim()||spaces.includes(newSpace.trim())||newSpace.trim()===ALL||spaces.length>=120} type="submit">Создать</button></div></form></div>}
     {toast&&<div className="toast" role="status"><Check size={16}/>{toast}</div>}
   </div>
 }

@@ -1,12 +1,23 @@
 'use strict';
 // Run separately after build. No real service or account is contacted.
-const {app, BrowserWindow, session, webContents} = require('electron');
-const {mkdtempSync, rmSync, mkdirSync, writeFileSync} = require('node:fs');
+const {app, BrowserWindow, session, webContents, dialog} = require('electron');
+const {mkdtempSync, rmSync, mkdirSync, writeFileSync, chmodSync} = require('node:fs');
 const {join} = require('node:path');
 const {tmpdir} = require('node:os');
 const {sessionKey} = require('./policy.cjs');
 const testDir=mkdtempSync(join(tmpdir(),'void-smoke-'));
 app.setPath('userData',testDir);
+// Controlled local executable fixtures; never launch installed/account-bearing CLIs.
+const cliFixture=process.platform==='linux';
+if(cliFixture){
+  const bin=join(testDir,'cli-bin'),project=join(testDir,'fixture-project');mkdirSync(bin);mkdirSync(project);
+  for(const agent of ['codex','agy']){
+    const file=join(bin,agent);
+    writeFileSync(file,'#!/bin/sh\nprintf "FIXTURE-'+agent+' ready\\n"\nwhile IFS= read -r line; do printf "ECHO: %s\\n" "$line"; done\n');chmodSync(file,0o700);
+  }
+  process.env.PATH=bin+':'+process.env.PATH;
+  dialog.showOpenDialog=async()=>({canceled:false,filePaths:[project]});
+}
 app.on('quit',()=>{try{rmSync(testDir,{recursive:true,force:true})}catch{}});
 const assert = require('node:assert/strict');
 require('./main.cjs');
@@ -39,6 +50,59 @@ app.whenReady().then(async()=>{
     };
     await capture('01-overview');
     const until = async check => { for(let i=0;i<100;i++){ if(await check())return; await wait(100); } throw new Error('Timed out waiting for fixture'); };
+
+    if(cliFixture){
+      await shell("document.querySelector('[data-nav=Agents]').click()");
+      await until(async()=>await shell("!!document.querySelector('.agent-pane .terminal-surface .xterm')&&document.querySelector('.agent-pane')?.textContent.includes('CLI найден')"));
+      await shell("Array.from(document.querySelectorAll('.agent-pane button')).find(b=>b.textContent.includes('Выбрать папку')).click()");
+      await until(async()=>await shell("!Array.from(document.querySelectorAll('.agent-pane button')).find(b=>b.textContent.includes('Запустить'))?.disabled"));
+      await shell("Array.from(document.querySelectorAll('.agent-pane button')).find(b=>b.textContent.includes('Запустить')).click()");
+      await until(async()=>await shell("document.querySelector('.agent-pane .xterm-rows')?.textContent.includes('FIXTURE-codex ready')"));
+      const codex=(await shell("window.voidDesktop.agentStatus()")).find(x=>x.agent==='codex');assert.ok(codex.running);
+      assert.equal(await shell("window.voidDesktop.agentWrite('codex',"+codex.id+",'fixture-input\\r')"),true);
+      await until(async()=>await shell("document.querySelector('.agent-pane .xterm-rows')?.textContent.includes('ECHO: fixture-input')"));
+      await capture('12-cli-codex');
+      win.setSize(900,600);await wait(300);
+      assert.ok(await shell("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'No overflow on CLI workbench at minimum window');
+      await capture('14-compact-cli');win.setSize(1360,900);
+
+      await shell("document.querySelector('.agent-tabs button:last-child').click()");
+      await until(async()=>await shell("document.querySelector('.agent-pane:not([hidden])')?.textContent.includes('CLI найден')"));
+      await shell("Array.from(document.querySelectorAll('.agent-pane:not([hidden]) button')).find(b=>b.textContent.includes('Выбрать папку')).click()");
+      await until(async()=>await shell("!Array.from(document.querySelectorAll('.agent-pane:not([hidden]) button')).find(b=>b.textContent.includes('Запустить'))?.disabled"));
+      await shell("Array.from(document.querySelectorAll('.agent-pane:not([hidden]) button')).find(b=>b.textContent.includes('Запустить')).click()");
+      await until(async()=>await shell("document.querySelector('.agent-pane:not([hidden]) .xterm-rows')?.textContent.includes('FIXTURE-agy ready')"));
+      assert.equal((await shell("window.voidDesktop.metrics()")).agentProcesses,2);
+      await shell("window.voidDesktop.overlayToggle()");
+      assert.equal((await shell("window.voidDesktop.metrics()")).overlay.active,true);
+      await shell("window.voidDesktop.overlayToggle()");
+      assert.equal((await shell("window.voidDesktop.metrics()")).agentProcesses,2);
+      win.show();
+      await shell("document.querySelector('[data-nav=Overview]').click()");
+      assert.equal((await shell("window.voidDesktop.metrics()")).agentProcesses,2);
+      assert.ok(!JSON.stringify(await shell("window.voidDesktop.diagnostics()")).includes('fixture-project'));
+      await shell("document.querySelector('[data-nav=Agents]').click()");
+      await shell("document.querySelector('.agent-tabs button:first-child').click()");
+      await until(async()=>await shell("document.querySelector('.agent-pane:not([hidden]) .xterm-rows')?.textContent.includes('ECHO: fixture-input')"));
+      const agy=(await shell("window.voidDesktop.agentStatus()")).find(x=>x.agent==='agy');
+      for(const row of [codex,agy])await shell("window.voidDesktop.agentStop("+JSON.stringify(row.agent)+","+row.id+")");
+      await until(async()=> (await shell("window.voidDesktop.metrics()")).agentProcesses===0);
+      assert.equal(await shell("(async()=>{try{await window.voidDesktop.agentStart('sh',80,24);return false}catch{return true}})()"),true);
+      await shell("Array.from(document.querySelectorAll('.agent-pane:not([hidden]) button')).find(b=>b.textContent.includes('Запустить')).click()");
+      await until(async()=> (await shell("window.voidDesktop.metrics()")).agentProcesses===1);
+      await win.webContents.reload();
+      await until(async()=>await shell("!!document.querySelector('[data-nav=Overview]')&&!!window.voidDesktop").catch(()=>false));
+      assert.equal((await shell("window.voidDesktop.metrics()")).agentProcesses,0,'Reload closes local CLI sessions');
+      await shell("document.querySelector('[data-nav=Overview]').click()");
+    }
+    const originalBounds=win.getBounds();
+    await shell("document.querySelector('[aria-label=Оверлей]').click()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).overlay.active===true);
+    await capture('13-overlay');
+    await shell("window.voidDesktop.overlayToggle()");
+    await until(async()=> (await shell("window.voidDesktop.metrics()")).overlay.active===false);
+    assert.deepEqual(win.getBounds(),originalBounds);
+    win.show();
     const fixtures = {
       Telegram:'(2) Telegram Web', Gmail:'Inbox (3) - Gmail', Discord:'(4) Discord',
       WhatsApp:'(5) WhatsApp', VK:'(6) ВКонтакте', 'Яндекс Почта':'Входящие (7) — Яндекс Почта',
@@ -60,6 +124,7 @@ app.whenReady().then(async()=>{
     const telegram=webContents.getAllWebContents().find(w=>w.session===session.fromPartition(sessionKey('Telegram','Smoke test')));
     assert.ok(telegram);
     assert.equal(await telegram.executeJavaScript("typeof require"),'undefined');
+    assert.equal(await telegram.executeJavaScript("typeof window.voidDesktop"),'undefined');
     await telegram.executeJavaScript("document.title='(9) Telegram Web'");
     await until(async()=> (await shell("window.voidDesktop.metrics()")).notices.length===1);
     const updated=await shell("window.voidDesktop.metrics()");
@@ -218,7 +283,7 @@ app.whenReady().then(async()=>{
     assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('.shell').scrollWidth<=document.querySelector('.shell').clientWidth+2"),'No horizontal overflow in narrow browser');
     await capture('06-narrow-browser',narrow);
     narrow.destroy();
-    console.log('Electron smoke passed: nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
+    console.log('Electron smoke passed: local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });

@@ -16,6 +16,22 @@ contextBridge.exposeInMainWorld('voidDesktop', {
   copyDiagnostics: () => ipcRenderer.invoke('void:copy-diagnostics'),
   clearNotices: () => ipcRenderer.invoke('void:clear-notices'),
   metrics: () => ipcRenderer.invoke('void:metrics'),
+  agentDocs: agent => ipcRenderer.invoke('void:agent-docs',agent),
+  agentStatus: () => ipcRenderer.invoke('void:agent-status'),
+  agentSelectBinary: agent => ipcRenderer.invoke('void:agent-select-binary',agent),
+  agentSelect: agent => ipcRenderer.invoke('void:agent-select',agent),
+  agentStart: (agent,cols,rows) => ipcRenderer.invoke('void:agent-start',agent,cols,rows),
+  agentWrite: (agent,id,data) => ipcRenderer.invoke('void:agent-write',agent,id,data),
+  agentResize: (agent,id,cols,rows) => ipcRenderer.invoke('void:agent-resize',agent,id,cols,rows),
+  agentAck: (agent,id) => ipcRenderer.invoke('void:agent-ack',agent,id),
+  agentStop: (agent,id) => ipcRenderer.invoke('void:agent-stop',agent,id),
+  overlayToggle: () => ipcRenderer.invoke('void:overlay-toggle'),
+  overlayShortcut: enabled => ipcRenderer.invoke('void:overlay-shortcut',enabled),
+  onAgentEvent: callback => {
+    const listener=(_event,payload)=>callback(payload);
+    ipcRenderer.on('void:agent-event',listener);
+    return ()=>ipcRenderer.removeListener('void:agent-event',listener);
+  },
   onServiceState: callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('void:service-state', listener);

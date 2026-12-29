@@ -24,12 +24,34 @@ try{
   fs.mkdirSync(appRoot,{recursive:true});
   fs.cpSync(path.join(root,'dist'),path.join(appRoot,'dist'),{recursive:true});
   fs.mkdirSync(path.join(appRoot,'electron'));
-  for(const name of ['main.cjs','preload.cjs','policy.cjs','activity.cjs','inbox-adapter.cjs','tray.png']){
+  for(const name of ['main.cjs','preload.cjs','policy.cjs','activity.cjs','inbox-adapter.cjs','agents.cjs','overlay.cjs','tray.png']){
     fs.copyFileSync(path.join(root,'electron',name),path.join(appRoot,'electron',name));
   }
+  // PTY is optional for the main hub, but a portable build should include it
+  // whenever installed. N-API binary is built for the host, never cross-copied.
+  const sourcePTY=path.join(root,'node_modules','node-pty');
+  if(fs.existsSync(sourcePTY)){
+    const targetPTY=path.join(appRoot,'node_modules','node-pty');
+    fs.mkdirSync(targetPTY,{recursive:true});
+    for(const entry of ['package.json','LICENSE','lib','build/Release','prebuilds/'+process.platform+'-'+process.arch]){
+      const source=path.join(sourcePTY,entry);
+      if(!fs.existsSync(source))continue;
+      const target=path.join(targetPTY,entry);
+      fs.mkdirSync(path.dirname(target),{recursive:true});
+      fs.cpSync(source,target,{recursive:true,filter:file=>!file.includes('obj.target')&&!file.endsWith('.o')});
+    }
+    const native=fs.existsSync(path.join(targetPTY,'build','Release','pty.node'))||fs.existsSync(path.join(targetPTY,'prebuilds',process.platform+'-'+process.arch));
+    if(!native)console.warn('WARNING: node-pty native binary unavailable; CLI page may be disabled.');
+  }else console.warn('WARNING: node-pty unavailable; portable application will run without CLI agents.');
   fs.writeFileSync(path.join(appRoot,'package.json'),JSON.stringify({
     name:meta.name,version:meta.version,main:meta.main,type:meta.type,private:true,
   },null,2)+'\n');
+  // Keep dependency notices with the distributed renderer bundle.
+  const licenses=path.join(staging,'licenses');fs.mkdirSync(licenses);
+  for(const name of ['react','react-dom','scheduler','lucide-react','@xterm/xterm','@xterm/addon-fit','node-pty']){
+    const source=path.join(root,'node_modules',name,'LICENSE');
+    if(fs.existsSync(source))fs.copyFileSync(source,path.join(licenses,name.replace(/[@/]/g,'-')+'.txt'));
+  }
   fs.copyFileSync(path.join(root,'README.md'),path.join(staging,'README.md'));
   fs.cpSync(path.join(root,'docs'),path.join(staging,'docs'),{recursive:true});
   fs.renameSync(staging,output);
