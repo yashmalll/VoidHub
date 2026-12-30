@@ -50,6 +50,24 @@ app.whenReady().then(async()=>{
     };
     await capture('01-overview');
     const until = async check => { for(let i=0;i<100;i++){ if(await check())return; await wait(100); } throw new Error('Timed out waiting for fixture'); };
+    const settingsCategory=async key=>{
+      await shell("document.querySelector('[data-settings-tab="+key+"]')?.click()");
+      await until(async()=>await shell("document.querySelector('[data-settings-tab="+key+"]')?.getAttribute('aria-selected')==='true'&&!document.querySelector('#settings-panel-"+key+"')?.hidden"));
+    };
+    // Collapse and expand without losing workspace navigation; persisted preference is real.
+    const expandedWidth=await shell("document.querySelector('main').clientWidth");
+    await shell("document.querySelector('.sidebar-toggle').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('sidebar-collapsed')"));
+    assert.ok(await shell("document.querySelector('main').clientWidth")>expandedWidth);
+    await shell("(()=>{const el=document.querySelector('[aria-label=\"Рабочее пространство\"]');el.value='Работа';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Рабочее пространство\"]').value==='Работа'&&document.querySelector('.spaces [aria-label=Работа]').classList.contains('space-active')"));
+    await shell("(()=>{const el=document.querySelector('[aria-label=\"Рабочее пространство\"]');el.value='Все пространства';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await capture('17-collapsed-navigation');
+    await win.webContents.reload();
+    await until(async()=>await shell("document.querySelector('.shell')?.classList.contains('sidebar-collapsed')").catch(()=>false));
+    await shell("document.querySelector('.sidebar-toggle').click()");
+    await until(async()=>await shell("!document.querySelector('.shell').classList.contains('sidebar-collapsed')"));
+
 
     if(cliFixture){
       await shell("document.querySelector('[data-nav=Agents]').click()");
@@ -64,6 +82,7 @@ app.whenReady().then(async()=>{
       await capture('12-cli-codex');
       win.setSize(900,600);await wait(300);
       assert.ok(await shell("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'No overflow on CLI workbench at minimum window');
+      assert.ok(await shell("(()=>{const row=document.querySelector('.agent-controls').getBoundingClientRect();const field=document.querySelector('.agent-directory').getBoundingClientRect();return field.bottom<=row.bottom+1})()"),'CLI directory controls are not clipped');
       await capture('14-compact-cli');win.setSize(1360,900);
 
       await shell("document.querySelector('.agent-tabs button:last-child').click()");
@@ -150,6 +169,15 @@ app.whenReady().then(async()=>{
     assert.equal(await shell("document.querySelector('.rail-service').title.startsWith('VK')"),true);
     const vk=webContents.getAllWebContents().find(w=>w.session===session.fromPartition(sessionKey('VK','Личное')));
     assert.ok(vk);
+    const vkView=win.contentView.children.find(child=>child.webContents===vk);
+    assert.ok(vkView,'native view is attached');
+    const originalWidth=vkView.getBounds().width;
+    await shell("document.querySelector('.sidebar-toggle').click()");
+    await until(async()=>vkView.getBounds().width>originalWidth);
+    await shell("document.querySelector('.sidebar-toggle').click()");
+    await until(async()=>Math.abs(vkView.getBounds().width-originalWidth)<=2);
+    assert.ok(win.contentView.children.includes(vkView),'Collapsing sidebar does not reload the native service');
+
     const queryLauncher=async query=>{
       await until(async()=>await shell("!!document.querySelector('.launcher-search input')"));
       await shell("(()=>{const el=document.querySelector('.launcher-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+JSON.stringify(query)+");el.dispatchEvent(new Event('input',{bubbles:true}));})()");
@@ -178,6 +206,7 @@ app.whenReady().then(async()=>{
     await until(async()=> (await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.service==='VK'&&s.space==='Личное'&&s.state==='Active'));
     // Explicitly opt in to restoring only the last visible service.
     await shell("document.querySelector('[data-nav=Settings]').click()");
+    await settingsCategory("startup");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Стартовый экран\"]')"));
     await shell("Array.from(document.querySelectorAll('[aria-label=\"Стартовый экран\"] button')).find(b=>b.textContent==='Последний сервис').click()");
     await until(async()=>await shell("localStorage.getItem('void-startup-mode')===JSON.stringify('Последний сервис')"));
@@ -193,8 +222,10 @@ app.whenReady().then(async()=>{
     await win.webContents.reload();
     await until(async()=>await shell("!!document.querySelector('[data-nav=Catalog][aria-current=page]')").catch(()=>false));
     await shell("document.querySelector('[data-nav=Settings]').click()");
+    await settingsCategory("startup");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Стартовый экран\"]')"));
     await shell("Array.from(document.querySelectorAll('[aria-label=\"Стартовый экран\"] button')).find(b=>b.textContent==='Обзор').click()");
+    await settingsCategory("overlay");
     await shell("(()=>{const el=document.querySelector('[aria-label=\"Сочетание оверлея\"]');el.value='CommandOrControl+Alt+Space';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
     await until(async()=> (await shell("window.voidDesktop.metrics()")).overlay.key==='CommandOrControl+Alt+Space');
     assert.equal((await shell("window.voidDesktop.metrics()")).overlay.shortcut,false,'Changing disabled hotkey does not register it');
@@ -233,6 +264,11 @@ app.whenReady().then(async()=>{
     await shell("(()=>{const el=document.querySelector('[aria-label=\"Пространство для сервисов\"]');el.value='Работа';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
     await until(async()=>await shell("document.querySelector('[aria-label=\"Показывать сервис Spotify\"]').getAttribute('aria-pressed')==='true'"));
     await shell("document.querySelector('[data-nav=Settings]').click()");
+    await settingsCategory("appearance");
+    await shell("document.querySelector('[data-settings-tab=appearance]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}))");
+    await until(async()=>await shell("document.activeElement?.dataset.settingsTab==='spaces'&&!document.querySelector('#settings-panel-spaces').hidden"));
+    await shell("document.querySelector('[data-settings-tab=spaces]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}))");
+    await until(async()=>await shell("document.activeElement?.dataset.settingsTab==='appearance'&&!document.querySelector('#settings-panel-appearance').hidden"));
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
     await capture('02-settings');
     await shell("document.querySelector('[aria-label=\"Палитра\"] button:last-child').click()");
@@ -245,6 +281,7 @@ app.whenReady().then(async()=>{
     await capture('07-monolith-glass');
     await shell("document.querySelector('[aria-label=\"Liquid Glass\"]').click()");
     await until(async()=>await shell("document.querySelector('.shell').classList.contains('solid')"));
+    await settingsCategory("spaces");
     await shell("document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
     await until(async()=>!(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')")));
     assert.equal(await shell("Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Работа')"),false);
@@ -260,8 +297,11 @@ app.whenReady().then(async()=>{
     assert.ok(await shell("document.querySelector('.shell').classList.contains('monolith')&&document.querySelector('.shell').classList.contains('comfortable')&&document.querySelector('.shell').style.getPropertyValue('--glass-opacity')==='0.59'"));
     // Browser-renderer preferences persist after reload; show again for subsequent tests.
     await shell("document.querySelector('.primary-nav button:last-child').click()");
+    await settingsCategory("appearance");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
-    await shell("Array.from(document.querySelectorAll('.page-actions button')).find(b=>b.textContent.includes('Сбросить стиль')).click();document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
+    await shell("Array.from(document.querySelectorAll('.page-actions button')).find(b=>b.textContent.includes('Сбросить стиль')).click()");
+    await settingsCategory("spaces");
+    await shell("document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
     await until(async()=>await shell("document.querySelector('.shell').classList.contains('glass')"));
     await shell("document.querySelector('.primary-nav button:nth-child(4)').click()");
     await until(async()=>await shell("document.querySelectorAll('.resource-row').length===4"));
@@ -289,6 +329,7 @@ app.whenReady().then(async()=>{
     await capture('05-compact-overview');
     win.setSize(1360,900);
     await shell("document.querySelector('[data-nav=Settings]').click()");
+    await settingsCategory("app");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Экспериментальные индикаторы DOM\"]')"));
     await shell("document.querySelector('[aria-label=\"Экспериментальные индикаторы DOM\"]').click()");
     await until(async()=> (await shell("window.voidDesktop.diagnostics()")).domIndicators===true);
@@ -348,9 +389,12 @@ app.whenReady().then(async()=>{
     await narrow.webContents.executeJavaScript("(()=>{const el=document.querySelector('.launcher-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'Настройки');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await until(async()=>await narrow.webContents.executeJavaScript("document.querySelectorAll('.launcher-result').length===1"));
     await narrow.webContents.executeJavaScript("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
-    await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('[aria-label=\"Стартовый экран\"]')&&!document.querySelector('.launcher')"));
+    await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('[data-settings-tab=appearance]')&&!document.querySelector('.launcher')"));
+    await narrow.webContents.executeJavaScript("document.querySelector('[data-settings-tab=startup]').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("!document.querySelector('#settings-panel-startup')?.hidden"));
+    assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"));
     narrow.destroy();
-    console.log('Electron smoke passed: quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
+    console.log('Electron smoke passed: collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });

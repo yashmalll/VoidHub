@@ -24,7 +24,7 @@ try{
   fs.mkdirSync(appRoot,{recursive:true});
   fs.cpSync(path.join(root,'dist'),path.join(appRoot,'dist'),{recursive:true});
   fs.mkdirSync(path.join(appRoot,'electron'));
-  for(const name of ['main.cjs','preload.cjs','policy.cjs','activity.cjs','inbox-adapter.cjs','agents.cjs','overlay.cjs','shortcut.cjs','tray.png']){
+  for(const name of ['main.cjs','preload.cjs','policy.cjs','activity.cjs','inbox-adapter.cjs','agents.cjs','overlay.cjs','shortcut.cjs','tray.png','app-icon.png']){
     fs.copyFileSync(path.join(root,'electron',name),path.join(appRoot,'electron',name));
   }
   // PTY is optional for the main hub, but a portable build should include it

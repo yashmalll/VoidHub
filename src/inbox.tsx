@@ -1,10 +1,10 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useState,type ReactNode} from 'react';
 import {ArrowLeft,Check,Inbox,Search,Send,Star,X} from 'lucide-react';
 import {PageTitle,Segmented,ServiceIcon} from './ui';
 import type {Message} from './data';
 import type {ServiceName} from './desktop';
 
-export function InboxView({messages,service,unreadOnly=false,onUpdate,onNotify,desktopMode=false,searchFocus=0,openWeb}:{messages:Message[];service?:ServiceName;unreadOnly?:boolean;onUpdate:(fn:(old:Message[])=>Message[])=>void;onNotify:(text:string)=>void;desktopMode?:boolean;searchFocus?:number;openWeb?:()=>void}){
+export function InboxView({messages,service,unreadOnly=false,onUpdate,onNotify,desktopMode=false,searchFocus=0,openWeb,headerAction}:{messages:Message[];service?:ServiceName;unreadOnly?:boolean;onUpdate:(fn:(old:Message[])=>Message[])=>void;onNotify:(text:string)=>void;desktopMode?:boolean;searchFocus?:number;openWeb?:()=>void;headerAction?:ReactNode}){
   const [filter,setFilter]=useState(unreadOnly?'Непрочитанные':'Все');
   const [query,setQuery]=useState('');
   const [sort,setSort]=useState('По времени');
@@ -18,7 +18,7 @@ export function InboxView({messages,service,unreadOnly=false,onUpdate,onNotify,d
   const toggle=(id:number,field:'star'|'unread')=>onUpdate(old=>old.map(m=>m.id===id?{...m,[field]:!m[field]}:m));
   const open=(m:Message)=>{setSelected(m.id);setReply('');onUpdate(old=>old.map(x=>x.id===m.id?{...x,unread:false}:x))};
   return <>
-    <PageTitle title={service||'Unified Inbox'} description={desktopMode?'Демонстрационные сообщения. Реальная переписка открывается в сервисах.':'Демонстрационная лента входящих.'} actions={<>{openWeb&&<button className="primary" onClick={openWeb}>Открыть веб-версию</button>}<button className="secondary" onClick={()=>{onUpdate(old=>old.map(m=>scoped.some(x=>x.id===m.id)?{...m,unread:false}:m));onNotify('Демо-сообщения отмечены прочитанными')}}><Check size={16}/> Прочитать все</button></>}/>
+    <PageTitle title={service||'Unified Inbox'} description={desktopMode?'Демонстрационные сообщения. Реальная переписка открывается в сервисах.':'Демонстрационная лента входящих.'} actions={<>{headerAction}{openWeb&&<button className="primary" onClick={openWeb}>Открыть веб-версию</button>}<button className="secondary" onClick={()=>{onUpdate(old=>old.map(m=>scoped.some(x=>x.id===m.id)?{...m,unread:false}:m));onNotify('Демо-сообщения отмечены прочитанными')}}><Check size={16}/> Прочитать все</button></>}/>
     <div className="inbox-tools"><div className="search-main"><Search size={16}/><input id="search" aria-label="Поиск по сообщениям" placeholder="Поиск по сообщениям" value={query} onChange={e=>setQuery(e.target.value)}/>{query&&<button className="icon-button" title="Очистить поиск" onClick={()=>setQuery('')}><X size={15}/></button>}</div><Segmented label="Фильтр сообщений" options={['Все','Непрочитанные','Избранные']} value={filter} onChange={setFilter}/><select aria-label="Сортировка" value={sort} onChange={e=>setSort(e.target.value)}><option>По времени</option><option>Непрочитанные первыми</option></select></div>
     <div className={'inbox-split panel '+(current?'reading':'')}>
       <div className="message-list" aria-label="Сообщения"><div className="list-heading"><span>{list.length} из {scoped.length}</span><span>{scoped.filter(m=>m.unread).length} непрочитанных</span></div>

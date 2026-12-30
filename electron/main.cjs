@@ -332,7 +332,7 @@ handle('metrics', () => {
 });
 function createWindow() {
   window = new BrowserWindow({width: 1360, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#10101c',
-    title: 'Void Hub — Nebula', autoHideMenuBar: true,
+    title: 'Void Hub — Nebula', icon:join(__dirname,'app-icon.png'), autoHideMenuBar: true,
     webPreferences: {preload: join(__dirname, 'preload.cjs'), nodeIntegration:false, contextIsolation:true, sandbox:true, webSecurity:true, webviewTag:false}
   });
   bindQuickLauncher(window.webContents);
