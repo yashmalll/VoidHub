@@ -62,6 +62,17 @@ app.whenReady().then(async()=>{
       await settingsCategory('spaces');
     };
 
+    // Frost changes the chrome geometry, not only the colors.
+    assert.equal(await shell("document.querySelector('.shell').classList.contains('frost')"),true);
+    assert.ok(await shell("(()=>{const q=s=>document.querySelector(s).getBoundingClientRect();const top=q('.top'),main=q('main'),dock=q('.rail'),nav=q('.sidebar');return top.bottom<=main.top&&top.bottom<=nav.top&&dock.top>=main.bottom&&nav.right<=main.left&&dock.left>=0&&dock.right<=innerWidth})()"),'Frost has a top bar, separate sidebar, and reserved dock track');
+    assert.equal(await shell("document.querySelectorAll('.rail-service').length"),9);
+    assert.equal(await shell("document.querySelector('.spaces').closest('.top')!==null"),true);
+    assert.ok(await shell("document.querySelector('.shell').style.getPropertyValue('--accent')==='#d1e6ff'"),'Frost has its own default accent');
+    await shell("document.querySelector('.spaces [aria-label=Работа]').click()");
+    await until(async()=>await shell("document.querySelector('.spaces [aria-label=Работа]').classList.contains('space-active')"));
+    await shell("document.querySelector('.spaces button:first-child').click()");
+    await until(async()=>await shell("document.querySelector('.workspace-picker').value==='Все пространства'"));
+
     // Collapse and expand without losing workspace navigation; persisted preference is real.
     const expandedWidth=await shell("document.querySelector('main').clientWidth");
     await shell("document.querySelector('.sidebar-toggle').click()");
@@ -179,6 +190,11 @@ app.whenReady().then(async()=>{
     assert.ok(vk);
     const vkView=win.contentView.children.find(child=>child.webContents===vk);
     assert.ok(vkView,'native view is attached');
+    const nativeGeometry=await shell("(()=>{const r=document.querySelector('.native-area').getBoundingClientRect(),dock=document.querySelector('.rail').getBoundingClientRect(),top=document.querySelector('.top').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,dockTop:dock.top,headerBottom:top.bottom}})()");
+    const attachedBounds=vkView.getBounds();
+    assert.ok(attachedBounds.y>=nativeGeometry.headerBottom-1&&attachedBounds.y+attachedBounds.height<=nativeGeometry.dockTop+1,'Native service does not cover header or dock');
+    assert.ok(Math.abs(attachedBounds.width-nativeGeometry.width)<=2,'Native service uses measured content width');
+    await capture('21-frost-native');
     const originalWidth=vkView.getBounds().width;
     await shell("document.querySelector('.sidebar-toggle').click()");
     await until(async()=>vkView.getBounds().width>originalWidth);
@@ -314,6 +330,13 @@ app.whenReady().then(async()=>{
     await until(async()=>await shell("document.activeElement?.dataset.settingsTab==='appearance'&&!document.querySelector('#settings-panel-appearance').hidden"));
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
     await capture('02-settings');
+    // Previous themes remain real, including their old sidebar geometry.
+    await shell("document.querySelector('[aria-label=Палитра] button:nth-child(2)').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('nebula')"));
+    assert.ok(await shell("document.querySelector('.rail').getBoundingClientRect().right<=document.querySelector('.sidebar').getBoundingClientRect().left+1"));
+    await shell("document.querySelector('[aria-label=Палитра] button:first-child').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('frost')"));
+
     await shell("document.querySelector('[aria-label=\"Палитра\"] button:last-child').click()");
     await until(async()=>await shell("document.querySelector('.shell').classList.contains('monolith')"));
     await shell("document.querySelector('[aria-label=\"Плотность интерфейса\"] button:last-child').click()");
@@ -470,6 +493,12 @@ app.whenReady().then(async()=>{
     await wait(500);
     assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('.shell').scrollWidth<=document.querySelector('.shell').clientWidth+2"),'No horizontal overflow in narrow browser');
     await capture('06-narrow-browser',narrow);
+    assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('.rail').getBoundingClientRect(),m=document.querySelector('main').getBoundingClientRect(),s=document.querySelector('.workspace-picker');return r.top>=m.bottom&&r.right<=innerWidth&&getComputedStyle(s).display!=='none'&&document.querySelector('.rail-scroll').scrollWidth>document.querySelector('.rail-scroll').clientWidth})()"),'Small Frost layout has accessible workspace selector and horizontally scrollable dock');
+    await narrow.webContents.executeJavaScript("document.querySelector('.mobile-menu').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("document.querySelector('.sidebar').classList.contains('mobile-open')"));
+    await narrow.webContents.executeJavaScript("document.querySelector('.mobile-close').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("!document.querySelector('.sidebar').classList.contains('mobile-open')"));
+
     await narrow.webContents.executeJavaScript("document.querySelector('.quick-toolbar').click()");
     await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('.launcher')"));
     assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('.launcher').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()"),'Launcher fits narrow browser');
@@ -488,7 +517,7 @@ app.whenReady().then(async()=>{
     await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('.workspace-dialog')"));
     assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('.workspace-dialog').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()"),'Workspace dialog fits narrow browser');
     narrow.destroy();
-    console.log('Electron smoke passed: workspace rename preserves cookies and native session, config-only cloning, reordering and stable IDs, collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
+    console.log('Electron smoke passed: Frost shell geometry, non-overlapping native service, theme switching and compact dock, workspace rename preserves cookies and native session, config-only cloning, reordering and stable IDs, collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });
