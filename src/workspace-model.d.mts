@@ -1,0 +1,13 @@
+export type Workspace={id:string;label:string;hidden:boolean};
+export const ALL_WORKSPACES:string;
+export const MAX_WORKSPACES:number;
+export function validWorkspaceId(value:unknown):value is string;
+export function normalizeWorkspaceLabel(value:unknown):string;
+export function workspaceLabelError(label:unknown,directory:Workspace[],excludeId?:string):string|null;
+export function migrateLegacyWorkspaces(spaces:unknown,hidden?:unknown):Workspace[];
+export function sanitizeWorkspaceDirectory(value:unknown):Workspace[];
+export function labelForWorkspace(directory:Workspace[],id:string):string;
+export function createWorkspace(directory:Workspace[],id:string,label:string):Workspace[];
+export function renameWorkspace(directory:Workspace[],id:string,label:string):Workspace[];
+export function moveWorkspace(directory:Workspace[],id:string,delta:number):Workspace[];
+export function duplicateLabel(directory:Workspace[],source:string):string;

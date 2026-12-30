@@ -1,3 +1,4 @@
+import {migrateLegacyWorkspaces,sanitizeWorkspaceDirectory,type Workspace} from './workspace-model.mjs';
 import {services,type Message} from './data';
 import type {ServiceName,SessionRef} from './desktop';
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -21,4 +22,13 @@ export function readLocal<T>(key:string,initial:T):T{
     if(typeof value!==typeof initial||typeof value==='number'&&!Number.isFinite(value))return initial;
     return value as T;
   }catch{return initial;}
+}
+
+export const WORKSPACE_DIRECTORY_KEY='void-workspace-directory-v2';
+export function readWorkspaceDirectory():Workspace[]{
+  try {
+    const saved=sanitizeWorkspaceDirectory(JSON.parse(localStorage.getItem(WORKSPACE_DIRECTORY_KEY)||'null'));
+    if(saved.length)return saved;
+  }catch{}
+  return migrateLegacyWorkspaces(readLocal('spaces',['Личное','Работа']),readLocal<string[]>('hidden-spaces',[]));
 }

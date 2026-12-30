@@ -468,3 +468,17 @@ select { background:var(--panel);border:1px solid var(--line);border-radius:var(
 @media(max-width:750px){.overview-workbench.no-primary .overview-secondary{grid-template-columns:1fr}}
 
 .custom-swatch{display:inline-grid;place-items:center;position:relative;flex:none;cursor:pointer}.custom-swatch svg{position:absolute;pointer-events:none}.custom-swatch input{display:block}
+
+/* Workspace directory: display labels are independent from persistent IDs. */
+.workspace-row { gap:12px;min-height:64px;flex-wrap:wrap }
+.workspace-identity { min-width:180px }
+.workspace-identity>div { min-width:0 }
+.workspace-identity strong,.workspace-identity small { display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100% }
+.workspace-icon { width:35px;height:35px;border-radius:var(--radius);background:var(--selection);color:var(--accent-text);display:grid;place-items:center;flex:none }
+.workspace-actions { display:flex;align-items:center;justify-content:flex-end;gap:4px;flex-wrap:wrap }
+.workspace-actions .icon-button { width:29px;height:29px }
+.workspace-error { color:#e7a1a6 }
+.workspace-dialog .hint { margin-bottom:2px }
+.workspace-dialog input[aria-invalid=true] { border-color:#e7a1a6 }
+@media(max-width:1020px){.workspace-row .workspace-actions{flex-basis:100%;justify-content:flex-end;border-top:1px solid var(--line);padding-top:7px}.workspace-row .workspace-identity{flex:1;min-width:0}}
+@media(max-width:480px){.workspace-row .workspace-identity{flex-basis:100%}.workspace-row .workspace-actions{justify-content:flex-start}.workspace-row .workspace-actions .icon-button{width:26px;height:28px}}

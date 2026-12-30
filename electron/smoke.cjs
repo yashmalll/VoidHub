@@ -54,6 +54,14 @@ app.whenReady().then(async()=>{
       await shell("document.querySelector('[data-settings-tab="+key+"]')?.click()");
       await until(async()=>await shell("document.querySelector('[data-settings-tab="+key+"]')?.getAttribute('aria-selected')==='true'&&!document.querySelector('#settings-panel-"+key+"')?.hidden"));
     };
+    const typeWorkspaceName=async name=>shell("(()=>{const el=document.querySelector('#space-name');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+JSON.stringify(name)+");el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    const submitWorkspace=()=>shell("document.querySelector('.workspace-dialog button[type=submit]').click()");
+    const openSpaceSettings=async()=>{
+      await shell("document.querySelector('[data-nav=Settings]').click()");
+      await until(async()=>await shell("!!document.querySelector('[data-settings-tab=spaces]')"));
+      await settingsCategory('spaces');
+    };
+
     // Collapse and expand without losing workspace navigation; persisted preference is real.
     const expandedWidth=await shell("document.querySelector('main').clientWidth");
     await shell("document.querySelector('.sidebar-toggle').click()");
@@ -177,6 +185,41 @@ app.whenReady().then(async()=>{
     await shell("document.querySelector('.sidebar-toggle').click()");
     await until(async()=>Math.abs(vkView.getBounds().width-originalWidth)<=2);
     assert.ok(win.contentView.children.includes(vkView),'Collapsing sidebar does not reload the native service');
+    // Exact persistent session ID survives a user-visible rename and renderer reload.
+    const originalPartition=session.fromPartition(sessionKey('VK','Личное'));
+    await originalPartition.cookies.set({url:'https://vk.com/',name:'void-fixture-profile',value:'preserve',expirationDate:Date.now()/1000+3600});
+    await openSpaceSettings();
+    await shell("document.querySelector('[aria-label=\"Переименовать Личное\"]').click()");
+    await until(async()=>await shell("!!document.querySelector('.workspace-dialog')"));
+    await typeWorkspaceName('Работа');
+    await until(async()=>await shell("document.querySelector('.workspace-dialog button[type=submit]').disabled&&!!document.querySelector('.workspace-error')"));
+    await typeWorkspaceName('Дом');
+    await until(async()=>await shell("!document.querySelector('.workspace-dialog button[type=submit]').disabled"));
+    await submitWorkspace();
+    await until(async()=>await shell("!!document.querySelector('.spaces [aria-label=Дом]')"));
+    assert.equal(await shell("JSON.parse(localStorage.getItem('void-workspace-directory-v2')).find(r=>r.label==='Дом').id"),'Личное');
+    assert.equal((await originalPartition.cookies.get({name:'void-fixture-profile'}))[0].value,'preserve');
+    await shell("document.querySelector('.quick-toolbar').click()");
+    await until(async()=>await shell("!!document.querySelector('.launcher-search input')"));
+    await shell("(()=>{const el=document.querySelector('.launcher-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'vk дом');el.dispatchEvent(new Event('input',{bubbles:true}));})()");
+    await until(async()=>await shell("document.querySelectorAll('.launcher-result').length===1&&document.querySelector('.launcher-result').textContent.includes('Дом')"));
+    await shell("document.querySelector('.launcher-result').click()");
+    await until(async()=>await shell("document.querySelector('.live-toolbar')?.textContent.includes('Дом')"));
+    await until(async()=>win.contentView.children.includes(vkView));
+    assert.equal(vk.session,originalPartition);
+    await win.webContents.reload();
+    await until(async()=>await shell("!!document.querySelector('.spaces [aria-label=Дом]')").catch(()=>false));
+    await openSpaceSettings();
+    await shell("document.querySelector('[aria-label=\"Переименовать Дом\"]').click()");
+    await until(async()=>await shell("!!document.querySelector('.workspace-dialog')"));
+    await typeWorkspaceName('Личное');
+    await until(async()=>await shell("!document.querySelector('.workspace-dialog button[type=submit]').disabled"));
+    await submitWorkspace();
+    await until(async()=>await shell("!!document.querySelector('.spaces [aria-label=Личное]')"));
+    await shell("document.querySelector('.spaces [aria-label=Личное]').click()");
+    await shell("document.querySelector('.rail-service[aria-label=VK]').click()");
+    await until(async()=>win.contentView.children.includes(vkView));
+
 
     const queryLauncher=async query=>{
       await until(async()=>await shell("!!document.querySelector('.launcher-search input')"));
@@ -372,10 +415,55 @@ app.whenReady().then(async()=>{
     await shell("Array.from(document.querySelectorAll('.page-actions button')).find(b=>b.textContent.includes('Очистить')).click()");
     await until(async()=> (await shell("window.voidDesktop.metrics()")).notices.length===0);
     // Corrupt local settings; renderer must fall back individually and keep opening.
-    await shell("localStorage.setItem('void-spaces','{}');localStorage.setItem('void-service-visibility','[null,3]');localStorage.setItem('void-pinned-sessions','[null]');localStorage.setItem('void-accent','123');localStorage.setItem('void-recent-services','\"broken\"')");
+    await shell("localStorage.setItem('void-workspace-directory-v2','{}');localStorage.setItem('void-spaces','{}');localStorage.setItem('void-service-visibility','[null,3]');localStorage.setItem('void-pinned-sessions','[null]');localStorage.setItem('void-accent','123');localStorage.setItem('void-recent-services','\"broken\"')");
     await win.webContents.reload();
     await until(async()=>await shell("!!document.querySelector('.shell')&&Array.from(document.querySelectorAll('.spaces button')).some(b=>b.textContent.trim()==='Личное')"));
     assert.ok(await shell("document.querySelector('.shell').style.getPropertyValue('--accent').startsWith('#')"));
+    // Copy service visibility only into a new opaque profile; no browser cookies,
+    // pins, recent entries or loaded pages are cloned.
+    await shell("document.querySelector('[data-nav=Catalog]').click()");
+    await until(async()=>await shell("!!document.querySelector('[aria-label=\"Пространство для сервисов\"]')"));
+    await shell("(()=>{const el=document.querySelector('[aria-label=\"Пространство для сервисов\"]');el.value='Личное';el.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Пространство для сервисов\"]').value==='Личное'"));
+    await shell("(()=>{const el=document.querySelector('[aria-label=\"Показывать сервис Spotify\"]');if(el.getAttribute('aria-pressed')==='true')el.click()})()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Показывать сервис Spotify\"]').getAttribute('aria-pressed')==='false'"));
+    await openSpaceSettings();
+    await capture('18-workspace-directory');
+    await shell("document.querySelector('[aria-label=\"Копировать Личное\"]').click()");
+    await until(async()=>await shell("document.querySelector('#space-name')?.value==='Личное (копия)'"));
+    await capture('19-copy-workspace');
+    await submitWorkspace();
+    await until(async()=>await shell("!!document.querySelector('.spaces [aria-label=\"Личное (копия)\"]')"));
+    await until(async()=>await shell("JSON.parse(localStorage.getItem('void-workspace-directory-v2')).some(r=>r.label==='Личное (копия)')"));
+    const copyId=await shell("JSON.parse(localStorage.getItem('void-workspace-directory-v2')).find(r=>r.label==='Личное (копия)').id");
+    assert.ok(copyId.startsWith('ws-')&&copyId!=='Личное');
+    assert.equal((await session.fromPartition(sessionKey('VK',copyId)).cookies.get({name:'void-fixture-profile'})).length,0);
+    assert.ok(!(await shell("window.voidDesktop.metrics()")).loaded.some(s=>s.space===copyId));
+    assert.ok(await shell("!JSON.parse(localStorage.getItem('void-pinned-sessions')||'[]').some(r=>r.space==="+JSON.stringify(copyId)+")&&!JSON.parse(localStorage.getItem('void-recent-services')||'[]').some(r=>r.space==="+JSON.stringify(copyId)+")"));
+    await shell("document.querySelector('[data-nav=Catalog]').click()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Пространство для сервисов\"]').value==="+JSON.stringify(copyId)));
+    assert.equal(await shell("document.querySelector('[aria-label=\"Показывать сервис Spotify\"]').getAttribute('aria-pressed')"),'false');
+    await openSpaceSettings();
+    await shell("document.querySelector('[aria-label=\"Поднять Личное (копия)\"]').click()");
+    await until(async()=>await shell("JSON.parse(localStorage.getItem('void-workspace-directory-v2'))[1].id==="+JSON.stringify(copyId)));
+    await shell("document.querySelector('[aria-label=\"Показывать Личное (копия)\"]').click()");
+    await until(async()=>await shell("!document.querySelector('.spaces [aria-label=\"Личное (копия)\"]')"));
+    await shell("document.querySelector('#settings-panel-spaces .section-title button').click()");
+    await until(async()=>await shell("!!document.querySelector('.workspace-dialog')"));
+    await typeWorkspaceName('Учёба');
+    await until(async()=>await shell("!document.querySelector('.workspace-dialog button[type=submit]').disabled"));
+    await submitWorkspace();
+    await until(async()=>await shell("!!document.querySelector('.spaces [aria-label=Учёба]')"));
+    await until(async()=>await shell("JSON.parse(localStorage.getItem('void-workspace-directory-v2')).some(r=>r.label==='Учёба')"));
+    const schoolId=await shell("JSON.parse(localStorage.getItem('void-workspace-directory-v2')).find(r=>r.label==='Учёба').id");
+    assert.ok(schoolId.startsWith('ws-')&&schoolId!==copyId);
+    await win.webContents.reload();
+    await until(async()=>await shell("!!document.querySelector('.spaces [aria-label=Учёба]')&&!document.querySelector('.spaces [aria-label=\"Личное (копия)\"]')").catch(()=>false));
+    await openSpaceSettings();
+    win.setSize(900,600);await wait(300);
+    assert.ok(await shell("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'Workspace directory fits minimum desktop window');
+    await capture('20-compact-workspaces');
+    win.setSize(1360,900);
     // Browser mode without native bridge, no third-party service loaded.
     const narrow=new BrowserWindow({width:430,height:760,show:false,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true}});
     await narrow.loadFile(join(__dirname,'../dist/index.html'));
@@ -393,8 +481,14 @@ app.whenReady().then(async()=>{
     await narrow.webContents.executeJavaScript("document.querySelector('[data-settings-tab=startup]').click()");
     await until(async()=>await narrow.webContents.executeJavaScript("!document.querySelector('#settings-panel-startup')?.hidden"));
     assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"));
+    await narrow.webContents.executeJavaScript("document.querySelector('[data-settings-tab=spaces]').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("!document.querySelector('#settings-panel-spaces')?.hidden"));
+    assert.ok(await narrow.webContents.executeJavaScript("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+2"),'Workspace directory fits narrow browser');
+    await narrow.webContents.executeJavaScript("document.querySelector('#settings-panel-spaces .section-title button').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('.workspace-dialog')"));
+    assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('.workspace-dialog').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()"),'Workspace dialog fits narrow browser');
     narrow.destroy();
-    console.log('Electron smoke passed: collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
+    console.log('Electron smoke passed: workspace rename preserves cookies and native session, config-only cloning, reordering and stable IDs, collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });
