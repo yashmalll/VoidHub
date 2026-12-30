@@ -68,10 +68,49 @@ app.whenReady().then(async()=>{
     assert.equal(await shell("document.querySelectorAll('.rail-service').length"),9);
     assert.equal(await shell("document.querySelector('.spaces').closest('.top')!==null"),true);
     assert.ok(await shell("document.querySelector('.shell').style.getPropertyValue('--accent')==='#d1e6ff'"),'Frost has its own default accent');
+    const normalSize=await shell("(()=>{const r=document.querySelector('main').getBoundingClientRect();return {w:r.width,h:r.height}})()");
     await shell("document.querySelector('.spaces [aria-label=Работа]').click()");
-    await until(async()=>await shell("document.querySelector('.spaces [aria-label=Работа]').classList.contains('space-active')"));
+    await until(async()=>await shell("document.querySelector('.spaces [aria-label=Работа]').classList.contains('space-active')&&document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    const focusedSize=await shell("(()=>{const r=document.querySelector('main').getBoundingClientRect();return {w:r.width,h:r.height}})()");
+    assert.ok(focusedSize.w>normalSize.w&&focusedSize.h>normalSize.h,'Workspace selection expands both dimensions');
+    assert.ok(await shell("getComputedStyle(document.querySelector('.rail')).display==='none'&&getComputedStyle(document.querySelector('.sidebar')).display==='none'&&document.querySelector('.workspace-focus-toggle').getAttribute('aria-pressed')==='true'"),'Focus hides panels, keeps accessible exit');
+    await capture('22-workspace-focus');
+    // Reload restores the exact active scope and focus state; no service auto-load.
+    await win.webContents.reload();
+    await until(async()=>await shell("document.querySelector('.shell')?.classList.contains('workspace-expanded')&&document.querySelector('.workspace-picker')?.value==='Работа'").catch(()=>false));
+    assert.equal((await shell("window.voidDesktop.metrics()")).loaded.length,0);
+    await shell("document.querySelector('.workspace-focus-toggle').click()");
+    await until(async()=>await shell("!document.querySelector('.shell').classList.contains('workspace-expanded')&&document.querySelector('.workspace-picker').value==='Работа'"));
+    assert.ok(await shell("getComputedStyle(document.querySelector('.rail')).display!=='none'"),'Exit restores dock without changing scope');
+    await shell("document.querySelector('.spaces [aria-label=Работа]').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    await shell("document.querySelector('.quick-toolbar').click()");
+    await until(async()=>await shell("!!document.querySelector('.launcher')"));
+    await shell("document.querySelector('.launcher-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
+    await until(async()=>await shell("!document.querySelector('.launcher')&&document.querySelector('.shell').classList.contains('workspace-expanded')"));
     await shell("document.querySelector('.spaces button:first-child').click()");
-    await until(async()=>await shell("document.querySelector('.workspace-picker').value==='Все пространства'"));
+    await until(async()=>await shell("document.querySelector('.workspace-picker').value==='Все пространства'&&!document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    // An explicit workspace entry in the command palette uses the same policy.
+    await shell("document.querySelector('.quick-toolbar').click()");
+    await until(async()=>await shell("!!Array.from(document.querySelectorAll('.launcher-result')).find(b=>b.querySelector('strong')?.textContent==='Работа'&&b.querySelector('small')?.textContent==='Рабочее пространство')"));
+    await shell("Array.from(document.querySelectorAll('.launcher-result')).find(b=>b.querySelector('strong')?.textContent==='Работа'&&b.querySelector('small')?.textContent==='Рабочее пространство').click()");
+    await until(async()=>await shell("document.querySelector('.workspace-picker').value==='Работа'&&document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    await shell("document.querySelector('.spaces button:first-child').click()");
+    await until(async()=>await shell("!document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    // Auto-expand can be disabled. Keep regular chrome for existing regression checks;
+    // manual focus will be tested again on the same live WebContents below.
+    await shell("document.querySelector('[data-nav=Settings]').click()");
+    await settingsCategory('appearance');
+    await shell("document.querySelector('[aria-label=\"Разворачивать пространство\"]').click()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Разворачивать пространство\"]').getAttribute('aria-checked')==='false'"));
+    await shell("document.querySelector('.spaces [aria-label=Работа]').click()");
+    await until(async()=>await shell("document.querySelector('.workspace-picker').value==='Работа'&&!document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    await shell("document.querySelector('.workspace-focus-toggle').click()");
+    await until(async()=>await shell("document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    await shell("document.querySelector('.workspace-focus-toggle').click()");
+    await until(async()=>await shell("!document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    await shell("document.querySelector('.spaces button:first-child').click()");
+    await shell("document.querySelector('[data-nav=Overview]').click()");
 
     // Collapse and expand without losing workspace navigation; persisted preference is real.
     const expandedWidth=await shell("document.querySelector('main').clientWidth");
@@ -201,6 +240,25 @@ app.whenReady().then(async()=>{
     await shell("document.querySelector('.sidebar-toggle').click()");
     await until(async()=>Math.abs(vkView.getBounds().width-originalWidth)<=2);
     assert.ok(win.contentView.children.includes(vkView),'Collapsing sidebar does not reload the native service');
+    const beforeFocus=vkView.getBounds();
+    await shell("document.querySelector('.workspace-focus-toggle').click()");
+    await until(async()=>vkView.getBounds().width>beforeFocus.width&&vkView.getBounds().height>beforeFocus.height);
+    assert.ok(win.contentView.children.includes(vkView),'Focus mode reuses the active WebContentsView');
+    assert.equal(await shell("document.querySelector('.workspace-picker').value"),'Личное');
+    const fullBounds=vkView.getBounds(), headerEnd=await shell("document.querySelector('.top').getBoundingClientRect().bottom");
+    assert.ok(fullBounds.y>=headerEnd-1,'Expanded native content cannot cover the exit control');
+    await capture('23-focus-native');
+    win.setSize(900,600);
+    await until(async()=>vkView.getBounds().width<fullBounds.width&&vkView.getBounds().height<fullBounds.height);
+    assert.ok(await shell("(()=>{const r=document.querySelector('.workspace-focus-toggle').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})()"));
+    assert.ok(vkView.getBounds().y+vkView.getBounds().height<=600,'Compact native view stays within the window');
+    win.setSize(1360,900);
+    await until(async()=>Math.abs(vkView.getBounds().width-fullBounds.width)<=2);
+
+    await shell("document.querySelector('.workspace-focus-toggle').click()");
+    await until(async()=>Math.abs(vkView.getBounds().width-beforeFocus.width)<=2&&Math.abs(vkView.getBounds().height-beforeFocus.height)<=2);
+    assert.ok(win.contentView.children.includes(vkView),'Restoring panels reuses the native session');
+
     // Exact persistent session ID survives a user-visible rename and renderer reload.
     const originalPartition=session.fromPartition(sessionKey('VK','Личное'));
     await originalPartition.cookies.set({url:'https://vk.com/',name:'void-fixture-profile',value:'preserve',expirationDate:Date.now()/1000+3600});
@@ -366,6 +424,9 @@ app.whenReady().then(async()=>{
     await settingsCategory("appearance");
     await until(async()=>await shell("!!document.querySelector('[aria-label=\"Liquid Glass\"]')"));
     await shell("Array.from(document.querySelectorAll('.page-actions button')).find(b=>b.textContent.includes('Сбросить стиль')).click()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Разворачивать пространство\"]').getAttribute('aria-checked')==='true'"));
+    await shell("document.querySelector('[aria-label=\"Разворачивать пространство\"]').click()");
+    await until(async()=>await shell("document.querySelector('[aria-label=\"Разворачивать пространство\"]').getAttribute('aria-checked')==='false'"));
     await settingsCategory("spaces");
     await shell("document.querySelector('[aria-label=\"Показывать Работа\"]').click()");
     await until(async()=>await shell("document.querySelector('.shell').classList.contains('glass')"));
@@ -498,6 +559,15 @@ app.whenReady().then(async()=>{
     await until(async()=>await narrow.webContents.executeJavaScript("document.querySelector('.sidebar').classList.contains('mobile-open')"));
     await narrow.webContents.executeJavaScript("document.querySelector('.mobile-close').click()");
     await until(async()=>await narrow.webContents.executeJavaScript("!document.querySelector('.sidebar').classList.contains('mobile-open')"));
+    await narrow.webContents.executeJavaScript("(()=>{const x=document.querySelector('.workspace-picker');x.value='Личное';x.dispatchEvent(new Event('change',{bubbles:true}))})()");
+    await until(async()=>await narrow.webContents.executeJavaScript("document.querySelector('.workspace-picker').value==='Личное'&&!!document.querySelector('.workspace-focus-toggle')"));
+    await narrow.webContents.executeJavaScript("(()=>{const b=document.querySelector('.workspace-focus-toggle');if(b.getAttribute('aria-pressed')!=='true')b.click()})()");
+    await until(async()=>await narrow.webContents.executeJavaScript("document.querySelector('.shell').classList.contains('workspace-expanded')"));
+    assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('main').getBoundingClientRect(),b=document.querySelector('.workspace-focus-toggle').getBoundingClientRect();return r.width>=innerWidth-12&&r.bottom>=innerHeight-12&&b.x>=0&&b.right<=innerWidth})()"),'Narrow expanded workspace retains a visible exit');
+    await capture('24-focus-mobile',narrow);
+    await narrow.webContents.executeJavaScript("document.querySelector('.workspace-focus-toggle').click()");
+    await until(async()=>await narrow.webContents.executeJavaScript("!document.querySelector('.shell').classList.contains('workspace-expanded')"));
+
 
     await narrow.webContents.executeJavaScript("document.querySelector('.quick-toolbar').click()");
     await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('.launcher')"));
@@ -517,7 +587,7 @@ app.whenReady().then(async()=>{
     await until(async()=>await narrow.webContents.executeJavaScript("!!document.querySelector('.workspace-dialog')"));
     assert.ok(await narrow.webContents.executeJavaScript("(()=>{const r=document.querySelector('.workspace-dialog').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()"),'Workspace dialog fits narrow browser');
     narrow.destroy();
-    console.log('Electron smoke passed: Frost shell geometry, non-overlapping native service, theme switching and compact dock, workspace rename preserves cookies and native session, config-only cloning, reordering and stable IDs, collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
+    console.log('Electron smoke passed: automatic/manual workspace focus, persistence, full native bounds and compact exit, Frost shell geometry, non-overlapping native service, theme switching and compact dock, workspace rename preserves cookies and native session, config-only cloning, reordering and stable IDs, collapsible navigation, workspace picker, categorized settings, quick launcher from native page, keyboard selection, startup restore, overlay hotkey choice, local CLI PTY fixtures (Linux), overlay lifecycle, nine isolated services, title updates, unknown states, navigation/sorting, settings persistence, pinned sessions, history navigation, catalog isolation, DOM fallback, source baselines, diagnostics, recovery, real Inbox, corrupt settings and compact layout.');
     app.exit(0);
   }catch(error){console.error(error);app.exit(1);}
 });
